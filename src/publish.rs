@@ -250,9 +250,9 @@ impl Output {
     }
 
     /// Remove the publish branch, if attached. Release the tee pad before
-    /// stopping the branch (the release-pad-before-Null lesson from clip
-    /// teardown); the fakesink keeps the tee fed and the pipeline paced
-    /// throughout.
+    /// stopping the branch (the same order as clip teardown, for the same
+    /// stream-lock reason); the fakesink keeps the tee fed and the pipeline
+    /// paced throughout.
     fn detach_publish(&self) {
         let mut branch = self.branch.lock().unwrap();
         Self::detach_locked(&self.pipeline, &self.tee, &mut branch);
