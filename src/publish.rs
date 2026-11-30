@@ -376,6 +376,98 @@ mod tests {
         assert!(out.branch.lock().unwrap().is_empty());
     }
 
+    /// The other direction of `on_error`: an error sourced under the attached
+    /// publish branch (a rejected or kicked RTSP session) is the one fault the
+    /// process survives. Absorbing it has to leave the pipeline exactly
+    /// map-only — branch out of the pipeline, tee pad released, gap clock
+    /// running — or the acquirer's next attach stacks a second branch on a tee
+    /// still feeding the dead one.
+    #[test]
+    fn on_error_absorbs_a_publish_branch_error_and_drops_to_map_only() {
+        let out = map_only_output();
+        out.attach_publish().unwrap();
+        // Already attached: a second attach must not add a second branch.
+        out.attach_publish().unwrap();
+        assert!(out.publishing.load(Ordering::SeqCst));
+        assert_eq!(out.tee.src_pads().len(), 2, "fakesink + one publish branch");
+        assert!(out.gap_start.lock().unwrap().is_none());
+
+        let sink = out.branch.lock().unwrap().last().cloned().unwrap();
+        assert!(out.on_error(sink.upcast_ref::<gst::Object>()));
+        assert!(!out.publishing.load(Ordering::SeqCst));
+        assert!(out.branch.lock().unwrap().is_empty());
+        assert!(sink.parent().is_none(), "the branch left the pipeline");
+        assert_eq!(out.tee.src_pads().len(), 1, "only the fakesink is fed");
+        assert!(
+            out.gap_start.lock().unwrap().is_some(),
+            "the detach opens the publish gap"
+        );
+
+        // The acquirer's re-attach works from that state and takes the gap
+        // clock with it.
+        out.attach_publish().unwrap();
+        assert!(out.publishing.load(Ordering::SeqCst));
+        assert_eq!(out.tee.src_pads().len(), 2);
+        assert!(out.gap_start.lock().unwrap().is_none());
+
+        // An error posted by something inside a branch element — not the
+        // element itself — is the branch's too.
+        let inner = out.branch.lock().unwrap()[0].static_pad("src").unwrap();
+        assert!(out.on_error(inner.upcast_ref::<gst::Object>()));
+        assert!(!out.publishing.load(Ordering::SeqCst));
+        assert_eq!(out.tee.src_pads().len(), 1);
+    }
+
+    /// A branch attached mid-GOP must stay dark until a keyframe: a delta
+    /// frame through first makes the sink ANNOUNCE an SDP without parameter
+    /// sets, which the relay rejects. The gate then removes itself — holding
+    /// back deltas after the keyframe would shed most of the stream.
+    #[test]
+    fn publish_branch_holds_back_delta_frames_until_the_first_keyframe() {
+        use std::sync::atomic::AtomicUsize;
+
+        gst::init().unwrap();
+        let branch =
+            make_encode_branch("passthrough", "rtsp://localhost:8554/dashcam", None).unwrap();
+        let src = branch[1].static_pad("src").unwrap();
+        // Probes run in the order they were added and a dropped buffer skips
+        // the rest, so this one counts what the gate let through.
+        let passed = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&passed);
+        src.add_probe(gst::PadProbeType::BUFFER, move |_, _| {
+            counter.fetch_add(1, Ordering::SeqCst);
+            gst::PadProbeReturn::Ok
+        });
+        src.set_active(true).unwrap();
+        src.push_event(gst::event::StreamStart::new("test"));
+        src.push_event(gst::event::Segment::new(&gst::FormattedSegment::<
+            gst::ClockTime,
+        >::new()));
+        let push = |delta: bool| {
+            let mut buf = gst::Buffer::new();
+            if delta {
+                buf.get_mut()
+                    .unwrap()
+                    .set_flags(gst::BufferFlags::DELTA_UNIT);
+            }
+            // The pad has no peer, so a buffer the gate passes ends in
+            // not-linked; the counter is the verdict, not the flow return.
+            let _ = src.push(buf);
+        };
+
+        push(true);
+        push(true);
+        assert_eq!(passed.load(Ordering::SeqCst), 0, "deltas before a keyframe");
+        push(false);
+        assert_eq!(passed.load(Ordering::SeqCst), 1, "the keyframe");
+        push(true);
+        assert_eq!(
+            passed.load(Ordering::SeqCst),
+            2,
+            "deltas after the keyframe"
+        );
+    }
+
     /// The publish must not negotiate UDP. rtspclientsink offers UDP ahead of
     /// TCP by default and MediaMTX accepts it, so dropping the property is
     /// silent everywhere else: the pipeline builds, the session establishes,
