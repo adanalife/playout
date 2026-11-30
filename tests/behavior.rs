@@ -715,19 +715,20 @@ async fn corpora_partition_the_rotation() {
 }
 
 /// The console's chat-map mode: the MediaMTX relay is parked (its Deployment
-/// scaled to 0) and playout is expected to stay up map-only — a fakesink in
-/// place of the RTSP publish, so the pipeline still reaches PLAYING and the
-/// playhead the console map reads keeps advancing while nothing leaves the pod.
+/// scaled to 0) and playout is expected to stay up map-only — the pacing
+/// fakesink with no RTSP publish beside it, so the pipeline still reaches
+/// PLAYING and the playhead the console map reads keeps advancing while
+/// nothing leaves the pod.
 ///
 /// No relay exists here at all, so reaching readiness at all discriminates the
-/// modes: had boot wired the encode branch instead, rtspclientsink would have
+/// modes: had boot attached the publish branch, rtspclientsink would have
 /// failed to connect and taken the pipeline down.
 #[tokio::test]
 async fn map_only_plays_and_advances_without_a_relay() {
     serial_or_skip!();
     let (_nats, nport) = start_nats();
     // A port nothing listens on: the boot path probe finds no relay, so boot
-    // picks the map-only pipeline.
+    // runs map-only.
     let p = start_playout(corpus(), Some(nport), free_port(), "youtube");
     wait_ready(p.http);
 
@@ -803,9 +804,9 @@ async fn resume_into_corrupt_clip_recovers() {
 
 /// Per-clip recovery is bounded: once consecutive failures outrun the playlist
 /// the whole corpus is bad, which is a deployment fault, not a clip to skip.
-/// Exit non-zero and let the pod crash-loop where it can be seen — the failure
-/// mode this replaces is respawning garbage bins at full tilt forever, which
-/// looks like a healthy process and airs nothing.
+/// Exit non-zero and let the pod crash-loop where it can be seen — the
+/// alternative, respawning garbage bins at full tilt forever, looks like a
+/// healthy process and airs nothing.
 #[tokio::test]
 async fn an_entirely_bad_corpus_gives_up_instead_of_spinning() {
     serial_or_skip!();

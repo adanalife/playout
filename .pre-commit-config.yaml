@@ -55,8 +55,8 @@ repos:
       - id: hadolint
 
   # No hook may run through a Docker daemon: a `docker run` on the self-hosted
-  # runners takes the node down, and the whole fleet has been cleared of the
-  # class once already. Cheaper to fail the config than to rediscover it.
+  # runners takes the node down. Cheaper to fail the config than to rediscover
+  # it.
   - repo: local
     hooks:
       - id: forbid-docker-image-hooks
@@ -90,8 +90,8 @@ repos:
       - id: conventional-pre-commit
         stages: [commit-msg]
 
-  # Changelog fragment — the same check CI's pr-gates changelog gate runs, moved
-  # to pre-push so a missing fragment costs a hook instead of a CI round-trip.
+  # Changelog fragment — the same check CI's pr-gates changelog gate runs, at
+  # pre-push so a missing fragment costs a hook instead of a CI round-trip.
   - repo: local
     hooks:
       - id: changelog-fragment
@@ -105,8 +105,8 @@ repos:
   # This repo is public; the private-notes tree it grew up next to is not. A
   # reference to it anywhere in the tree — a README, a YAML comment, an alert
   # description — points readers at something they cannot open. Content grep,
-  # not a comment linter: the ones that slipped through lived outside code
-  # comments. Fix by removing the reference, never by guessing a public link.
+  # not a comment linter: such references turn up outside code comments too.
+  # Fix by removing the reference, never by guessing a public link.
   - repo: local
     hooks:
       - id: no-vault-refs

@@ -1,7 +1,7 @@
 name: dev-image
 # Floating :main image on every main push — what stage-1 deploys
 # (imagePullPolicy: Always picks up rebuilds under the tag). amd64 only,
-# same rationale as release.yml.
+# same rationale as the Dockerfile.
 # A failed build alerts Discord through the shared workflow's alert job, so
 # :main freezing on the previous commit does not go unnoticed.
 on:

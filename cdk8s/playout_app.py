@@ -324,7 +324,7 @@ class PlayoutInstance(Construct):
                 "periodSeconds": 10,
             },
             # Ready = pipeline PLAYING — deliberately including map-only
-            # (publish slot on its fakesink, waiting for the MediaMTX path):
+            # (no publish branch attached, waiting for the MediaMTX path):
             # ready-while-waiting is what lets a RollingUpdate SIGTERM the
             # old pod so the path frees. Known ceiling: rtspclientsink in
             # RECORD mode reports PLAYING without proving data flow, so a
@@ -383,7 +383,7 @@ class PlayoutInstance(Construct):
                 "replicas": 0,
                 "selector": {"matchLabels": {"app": name}},
                 # New-then-old: the incoming pod boots map-only but ready
-                # (its publish slot polls the held MediaMTX path instead of
+                # (its acquirer polls the held MediaMTX path instead of
                 # kicking the live publisher), the outgoing pod is SIGTERMed
                 # once it's ready, and the freed path is acquired on the next
                 # poll — a sub-second on-air gap instead of Recreate's full

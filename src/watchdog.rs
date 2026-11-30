@@ -92,8 +92,8 @@ pub(crate) async fn path_free(url: &str) -> bool {
 /// log and invoke `on_dead` (which flags failure and quits the main loop, so
 /// the process exits non-zero through the normal teardown path).
 ///
-/// Self-gates on `publishing`: while the publish slot is on its fakesink the
-/// path is legitimately publisher-less, so those probes count as healthy.
+/// Self-gates on `publishing`: while no publish branch is attached the path
+/// is legitimately publisher-less, so those probes count as healthy.
 pub async fn run(
     rtsp_url: String,
     publishing: Arc<AtomicBool>,

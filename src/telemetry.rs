@@ -30,7 +30,7 @@ use crate::SharedPlayer;
 /// `playout_nats_connected`. Flipped by async_nats's connect/disconnect
 /// events (see `nats::connect`). Starts false: until the
 /// first successful connect the control plane is down and playback commands
-/// (find/goto/timewarp/skip) are silently dropped even though the corpus keeps
+/// (play.*, skip, back, seek) are silently dropped even though the corpus keeps
 /// looping — the exact boot-race this metric exists to surface.
 static NATS_CONNECTED: AtomicBool = AtomicBool::new(false);
 
