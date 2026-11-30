@@ -57,12 +57,20 @@ jobs:
       # ImageVersion is in the key on purpose: `apt-get -d` downloads only what
       # the runner image is missing, so a cache from an older image can be an
       # incomplete set. A new image release earns a fresh download.
+      # ImageVersion is the runner's OS environment, which the `env` context
+      # cannot see, so a step hands it to the key as an output.
+      - name: Read runner image version
+        id: image
+        run: |
+          set -euo pipefail
+          test -n "${ImageVersion:-}"
+          echo "version=$ImageVersion" >> "$GITHUB_OUTPUT"
       - name: Cache GStreamer packages
         id: gst-cache
         uses: actions/cache@v6
         with:
           path: ~/gst-debs
-          key: gst-debs-${{ runner.os }}-${{ runner.arch }}-${{ env.ImageVersion }}
+          key: gst-debs-${{ runner.os }}-${{ runner.arch }}-${{ steps.image.outputs.version }}
       - name: Download GStreamer packages
         if: steps.gst-cache.outputs.cache-hit != 'true'
         run: |
