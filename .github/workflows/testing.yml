@@ -14,7 +14,8 @@ permissions:
 
 # Everything the test job installs, declared in one place so each cache key and
 # the thing it keys derive from the same value and can't drift apart. MediaMTX is
-# also mirrored for the Dockerfile (mirror-images.yml); keep the versions in step
+# also mirrored for the Dockerfile (adanalife/infra's mirror-base-images.yml);
+# keep the versions in step
 # when bumping.
 env:
   MEDIAMTX_VERSION: 1.19.2
