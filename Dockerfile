@@ -3,7 +3,8 @@
 # amd64 only — the minipc (stage-1 + prod-1) is amd64 and nothing schedules
 # playout onto the Pi 5. Add an arm64 leg if that changes.
 #
-# Bases come from the GHCR mirrors (see mirror-images.yml), never Docker Hub:
+# Bases come from the GHCR mirrors (adanalife/infra's mirror-base-images.yml),
+# never Docker Hub:
 # Hub's pull rate limit repeatedly broke fleet CI (manifest GETs count against
 # the quota even on full layer-cache hits).
 FROM ghcr.io/adanalife/mirror/rust:1.97-trixie AS build
