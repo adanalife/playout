@@ -2,6 +2,24 @@
 
 <!-- towncrier release notes start -->
 
+## [v1.5.2] — 2026-12-04
+
+### Security
+
+- Bump the url crate to 2.5.9, past RUSTSEC-2026-0592 (a stack overflow in Url::origin() on nested blob: URLs). ([#248](https://github.com/adanalife/playout/pull/248))
+- cargo audit accepts RUSTSEC-2026-0620: curve25519-dalek 4.1.3 only uses the affected AVX-512 backend on nightly, and playout builds on stable. ([#251](https://github.com/adanalife/playout/pull/251))
+
+### CI / Tooling
+
+- The test job posts the suite's line coverage as a `coverage` commit status on each push to `main`. ([#245](https://github.com/adanalife/playout/pull/245))
+- The test job's GStreamer package cache is keyed on the runner image version, so a new image fetches a fresh package set instead of reusing one cache forever. ([#250](https://github.com/adanalife/playout/pull/250))
+- Unit tests pin the publish branch's error recovery (a kicked or rejected RTSP session drops to map-only and re-attaches cleanly) and its keyframe gate. ([#252](https://github.com/adanalife/playout/pull/252))
+- Install the cached GStreamer packages in two dpkg passes, so an upgraded Pre-Depends in the batch no longer fails the test job. ([#255](https://github.com/adanalife/playout/pull/255))
+
+### Misc
+
+- Comments describe the publish branch and the pacing fakesink as the code wires them, name the command verbs playout subscribes to, and point at the Dockerfile for the amd64-only rationale. ([#247](https://github.com/adanalife/playout/pull/247))
+
 ## [v1.5.1] — 2026-11-16
 
 ### Security
