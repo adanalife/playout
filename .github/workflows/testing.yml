@@ -86,10 +86,15 @@ jobs:
       # dpkg rather than apt: apt would need its package lists, which means
       # another trip to the mirror. The download step above resolved the full
       # dependency closure, so everything needed is already on disk.
+      #
+      # dpkg -i unpacks the whole batch before configuring any of it, so when
+      # the closure upgrades a package's Pre-Depends (mount and util-linux need
+      # the new libblkid1 configured, not just unpacked) the first pass refuses
+      # that package. The second pass finds the dependency configured.
       - name: Install GStreamer
         run: |
           set -euo pipefail
-          sudo dpkg -i ~/gst-debs/*.deb
+          sudo dpkg -i ~/gst-debs/*.deb || sudo dpkg -i ~/gst-debs/*.deb
           pkg-config --modversion gstreamer-1.0 glib-2.0
       # Real MediaMTX + NATS for tests/behavior.rs. The tests skip when these
       # are missing, so PLAYOUT_TOOLS_REQUIRED below turns a skip here into a
