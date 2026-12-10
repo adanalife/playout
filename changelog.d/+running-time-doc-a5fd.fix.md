@@ -1,0 +1,1 @@
+The `playout_pipeline_running_time_ms` description says what the gauge measures: clock time since the pipeline started, which keeps advancing when no frame flows. `rate(playout_output_frames_total)` is the liveness signal.

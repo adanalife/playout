@@ -4,9 +4,11 @@
 //! unset (local runs, or the ESO secret not yet synced), like the Go fleet.
 //!
 //! Signals: a 5s recorder samples the playhead and pipeline running time
-//! (running time ≈ wallclock is the realtime-health check), a tee-sink pad
-//! probe counts output frames and timestamp gaps (true output fps and
-//! visible-stall detection), and counters track clip spawns (every
+//! (both read off the pipeline clock, so they say how long the pipeline has
+//! been up and prove nothing about frames), a tee-sink pad probe counts
+//! output frames and timestamp gaps (true output fps and visible-stall
+//! detection — the only signal that goes flat when the pipeline wedges),
+//! and counters track clip spawns (every
 //! boundary or redirect), clip errors, and NATS commands by verb. ponytail:
 //! no per-boundary drift histogram yet — the spawn log lines carry what
 //! drift analysis needs; add one if dashboards outgrow log-based analysis.
@@ -185,8 +187,8 @@ pub fn init(platform: &str, deployment_env: &str) -> Option<SdkMeterProvider> {
 }
 
 /// Sample playhead + pipeline running time every 5s (matches the lastplayed
-/// ticker cadence). Running time advancing at ~wallclock rate is the
-/// realtime-health signal; a frozen playhead is the wedge tell.
+/// ticker cadence). Both are clock-derived and keep advancing through a
+/// wedge; liveness is `playout_output_frames_total`.
 pub fn spawn_recorder(player: SharedPlayer) {
     tokio::spawn(async move {
         let meter = global::meter("playout");
@@ -196,7 +198,10 @@ pub fn spawn_recorder(player: SharedPlayer) {
             .build();
         let running = meter
             .u64_gauge("playout_pipeline_running_time_ms")
-            .with_description("Pipeline running time (advances ~1s/s when realtime holds)")
+            .with_description(
+                "Pipeline running time: clock time since the pipeline started. Advances ~1s/s even \
+                 when no frame flows — use rate(playout_output_frames_total) for liveness",
+            )
             .build();
         let nats_connected = meter
             .u64_gauge("playout_nats_connected")
