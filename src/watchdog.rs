@@ -3,6 +3,10 @@
 //! dead publish (rtspclientsink in RECORD mode never proves data flow), so
 //! /health/ready alone misses exactly this failure.
 //! Exit non-zero and let k8s restart the pod; resume comes from JetStream.
+//!
+//! A second watchdog on the same loop watches the output-frame counter, for
+//! the wedge that keeps both PLAYING and the RTSP session: no frame leaves
+//! the pipeline, with or without a publish attached.
 
 use anyhow::{Context, Result, bail};
 use std::future::Future;
@@ -109,6 +113,7 @@ pub async fn run(
     // borrows nothing from the closure — `run` is spawned, and a probe future
     // that borrows its closure isn't Send.
     watch(
+        "RTSP DESCRIBE",
         INITIAL_DELAY,
         INTERVAL,
         move || {
@@ -126,6 +131,32 @@ pub async fn run(
     .await;
 }
 
+/// Ok iff `now` has moved past `last` (which it then replaces): one probe of a
+/// counter that must keep counting.
+fn advanced(last: &mut u64, now: u64) -> Result<()> {
+    let prev = std::mem::replace(last, now);
+    if now == prev {
+        bail!("no output frame since the last probe (count {now})");
+    }
+    Ok(())
+}
+
+/// Probe the output-frame counter every `INTERVAL`; after `FAILURE_THRESHOLD`
+/// consecutive probes with no new frame (60–90s of nothing leaving the tee),
+/// invoke `on_dead`. `INITIAL_DELAY` covers preroll, when the count is
+/// legitimately still 0.
+pub async fn run_frames(frames: impl Fn() -> u64, on_dead: impl Fn()) {
+    let mut last = 0u64;
+    watch(
+        "output frames",
+        INITIAL_DELAY,
+        INTERVAL,
+        move || std::future::ready(advanced(&mut last, frames())),
+        on_dead,
+    )
+    .await;
+}
+
 /// The watchdog's decision loop, over any probe: wait out `initial`, then probe
 /// every `interval`, and invoke `on_dead` (and return) once `FAILURE_THRESHOLD`
 /// probes have failed back to back. A success resets the count — transient
@@ -134,6 +165,7 @@ pub async fn run(
 /// Taking the probe as a parameter is what makes the counting testable without
 /// a relay: the tests drive it with scripted outcomes on tokio's virtual clock.
 async fn watch<Fut: Future<Output = Result<()>>>(
+    what: &'static str,
     initial: Duration,
     interval: Duration,
     mut probe: impl FnMut() -> Fut,
@@ -145,20 +177,25 @@ async fn watch<Fut: Future<Output = Result<()>>>(
         match probe().await {
             Ok(()) => {
                 if consecutive > 0 {
-                    info!(after_failures = consecutive, "RTSP DESCRIBE recovered");
+                    info!(
+                        what,
+                        after_failures = consecutive,
+                        "watchdog probe recovered"
+                    );
                 }
                 consecutive = 0;
             }
             Err(e) => {
                 consecutive += 1;
                 warn!(
+                    what,
                     err = %e,
                     consecutive,
                     threshold = FAILURE_THRESHOLD,
-                    "RTSP DESCRIBE failed"
+                    "watchdog probe failed"
                 );
                 if consecutive >= FAILURE_THRESHOLD {
-                    error!("RTSP publish dead; exiting for a clean restart");
+                    error!(what, "watchdog gave up; exiting for a clean restart");
                     on_dead();
                     return;
                 }
@@ -285,6 +322,7 @@ mod tests {
         // own instead of borrowing the closure it came from.
         let counter = &calls;
         let loop_fut = watch(
+            "test",
             INITIAL_DELAY,
             INTERVAL,
             move || async move {
@@ -322,6 +360,38 @@ mod tests {
         assert!(probes > 5, "stopped probing after {probes}");
     }
 
+    /// Drives `run_frames` over a scripted counter: one reading per probe,
+    /// holding the last once the script runs out. Returns whether it fired.
+    async fn drive_frames(readings: &'static [u64], cap_intervals: u32) -> bool {
+        let i = Cell::new(0usize);
+        let died = Cell::new(false);
+        let fut = run_frames(
+            || {
+                let n = i.get();
+                i.set(n + 1);
+                readings[n.min(readings.len() - 1)]
+            },
+            || died.set(true),
+        );
+        let _ = tokio::time::timeout(INITIAL_DELAY + INTERVAL * cap_intervals, fut).await;
+        died.get()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn frames_watchdog_fires_when_the_counter_stops() {
+        // Counting, then flat: the wedge. Three flat probes in a row fire it.
+        assert!(drive_frames(&[1800, 3600, 3600], 10).await);
+        // Never a frame since boot is the same wedge, from the first probe.
+        assert!(drive_frames(&[0], 10).await);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn frames_watchdog_holds_while_frames_flow() {
+        // Two flat probes, then movement — a long stall that recovered. Then
+        // steady growth; a slow trickle is still alive.
+        assert!(!drive_frames(&[10, 10, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19], 10).await);
+    }
+
     #[tokio::test(start_paused = true)]
     async fn the_initial_delay_holds_off_the_first_probe() {
         // Cold boot: MediaMTX answers DESCRIBE 404 until our first publish
@@ -329,6 +399,7 @@ mod tests {
         let calls = Cell::new(0usize);
         let counter = &calls;
         let loop_fut = watch(
+            "test",
             INITIAL_DELAY,
             INTERVAL,
             move || async move {

@@ -68,6 +68,9 @@ off-cluster viewers get TCP transport.
 - **Watchdog**: an RTSP DESCRIBE probe every 30s, since `rtspclientsink` in
   RECORD mode reports PLAYING without proving data flow. Three consecutive
   failures exit non-zero for a k8s restart.
+  A second probe on the same cadence reads the output-frame count, and three
+  in a row with no new frame exit the same way — the wedge that holds both
+  PLAYING and the RTSP session.
 
 ## Local development
 
