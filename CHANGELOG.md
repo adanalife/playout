@@ -2,6 +2,19 @@
 
 <!-- towncrier release notes start -->
 
+## [v1.5.3] — 2026-12-10
+
+### Fixed
+
+- The `playout_pipeline_running_time_ms` description says what the gauge measures: clock time since the pipeline started, which keeps advancing when no frame flows. `rate(playout_output_frames_total)` is the liveness signal. ([#258](https://github.com/adanalife/playout/pull/258))
+- A pipeline that stops emitting frames is restarted: a watchdog reads the output-frame count every 30s and exits for a k8s restart after three probes with no new frame. A wedge kept `PLAYING`, `/health/live` and (while map-only) the DESCRIBE watchdog all green. ([#260](https://github.com/adanalife/playout/pull/260))
+- `/frame` answers 504 when both grab slots stay busy for 10s, instead of waiting on a slot with no limit behind two stuck decodes. ([#261](https://github.com/adanalife/playout/pull/261))
+- A publish branch that fails to link is removed from the pipeline again, so the acquirer retrying every 500 ms no longer leaves a set of dead elements behind each time. ([#262](https://github.com/adanalife/playout/pull/262))
+
+### Security
+
+- serde_json 1.0.154 → 1.0.157, clearing RUSTSEC-2026-0649, -0650 and -0659 (unvalidated `RawValue`, a stack overflow parsing `Value` from untrusted input, and a non-UTF-8 error message). ([#259](https://github.com/adanalife/playout/pull/259))
+
 ## [v1.5.2] — 2026-12-04
 
 ### Security

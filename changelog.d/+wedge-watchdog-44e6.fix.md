@@ -1,1 +1,0 @@
-A pipeline that stops emitting frames is restarted: a watchdog reads the output-frame count every 30s and exits for a k8s restart after three probes with no new frame. A wedge kept `PLAYING`, `/health/live` and (while map-only) the DESCRIBE watchdog all green.
