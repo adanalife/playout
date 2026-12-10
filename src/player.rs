@@ -624,7 +624,9 @@ impl Player {
 
     /// Pipeline running time: how long the pipeline has been playing, by the
     /// clock. Unlike a position query (answered from stream time, which jumps
-    /// with every clip's segment) this is monotonic and wall-paced.
+    /// with every clip's segment) this is monotonic and wall-paced — and it
+    /// keeps that pace when the streaming thread is wedged, so it is uptime,
+    /// not proof that frames are flowing.
     pub(crate) fn running_time(&self) -> Option<gst::ClockTime> {
         let now = self.pipeline.clock()?.time();
         Some(now.saturating_sub(self.pipeline.base_time()?))
