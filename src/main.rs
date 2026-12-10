@@ -255,7 +255,7 @@ async fn run(platform: String, deployment_env: String) -> Result<()> {
         .expect("tee always has a static sink pad")
         .add_probe(gst::PadProbeType::BUFFER, move |_, info| {
             if let Some(gst::PadProbeData::Buffer(ref buf)) = info.data {
-                telemetry::OUTPUT_FRAMES.add(1, telemetry::attrs());
+                telemetry::record_output_frame();
                 if let Some(ts) = buf.dts_or_pts() {
                     let prev = last_ts.swap(ts.nseconds(), Ordering::Relaxed);
                     if is_frame_gap(prev, ts.nseconds(), GAP_THRESHOLD_NS) {
@@ -470,6 +470,19 @@ async fn run(platform: String, deployment_env: String) -> Result<()> {
                 wd_loop.quit();
             },
         ));
+    }
+
+    // The frame watchdog covers the wedge every other check reads as healthy:
+    // the pipeline holds PLAYING and its RTSP session, the clock-derived
+    // playhead keeps ticking, and no frame leaves the tee. Ungated — frames
+    // flow in every output mode, map-only included.
+    {
+        let wd_failed = failed.clone();
+        let wd_loop = main_loop.clone();
+        tokio::spawn(watchdog::run_frames(telemetry::output_frames, move || {
+            wd_failed.store(true, Ordering::SeqCst);
+            wd_loop.quit();
+        }));
     }
 
     pipeline.set_state(gst::State::Playing)?;

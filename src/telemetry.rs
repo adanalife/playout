@@ -13,7 +13,7 @@
 
 use std::sync::LazyLock;
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
 use opentelemetry::KeyValue;
@@ -38,6 +38,23 @@ static NATS_CONNECTED: AtomicBool = AtomicBool::new(false);
 /// from the nats module on connect (true) and disconnect (false).
 pub fn set_nats_connected(connected: bool) {
     NATS_CONNECTED.store(connected, Ordering::Relaxed);
+}
+
+/// Frames through the output tee since boot — the same count as
+/// `playout_output_frames_total`, kept where the process can read it back
+/// (an OTel counter is write-only). The frame watchdog restarts the pod when
+/// it stops moving.
+static OUTPUT_FRAME_COUNT: AtomicU64 = AtomicU64::new(0);
+
+/// Count one frame leaving the pipeline. Called from the tee's pad probe.
+pub fn record_output_frame() {
+    OUTPUT_FRAME_COUNT.fetch_add(1, Ordering::Relaxed);
+    OUTPUT_FRAMES.add(1, attrs());
+}
+
+/// Frames through the output tee since boot.
+pub fn output_frames() -> u64 {
+    OUTPUT_FRAME_COUNT.load(Ordering::Relaxed)
 }
 
 /// `service.platform` stamped onto every metric data point. Grafana Cloud's
@@ -96,7 +113,7 @@ pub static COMMANDS: LazyLock<Counter<u64>> = LazyLock::new(|| {
         .build()
 });
 
-pub static OUTPUT_FRAMES: LazyLock<Counter<u64>> = LazyLock::new(|| {
+static OUTPUT_FRAMES: LazyLock<Counter<u64>> = LazyLock::new(|| {
     global::meter("playout")
         .u64_counter("playout_output_frames_total")
         .with_description("Video frames leaving the pipeline (buffers through the output tee); rate() is output fps")
