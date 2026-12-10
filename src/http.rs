@@ -28,6 +28,18 @@ struct FrameQuery {
 // ponytail: a fixed cap of 2; make it a setting if a second consumer appears.
 static GRABS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
 
+/// A grab slot, or `None` when every slot stays taken for a whole `BUDGET`.
+/// A slot is held until its decode returns, so without the bound two grabs
+/// stuck on a dead mount would park every later request for good.
+async fn grab_slot(
+    grabs: &'static tokio::sync::Semaphore,
+) -> Option<tokio::sync::SemaphorePermit<'static>> {
+    tokio::time::timeout(crate::frame::BUDGET, grabs.acquire())
+        .await
+        .ok()?
+        .ok()
+}
+
 /// The file a clip name stands for: its playlist entry, else a file of that
 /// name in one of the parked directories. The name must be a bare file name
 /// — anything with a path in it resolves to nothing — so there is no path to
@@ -87,7 +99,10 @@ async fn frame(
         Err(resp) => return resp,
     };
     let at_ms = (q.at.max(0.0) * 1000.0) as u64;
-    let slot = GRABS.acquire().await.expect("semaphore never closes");
+    let Some(slot) = grab_slot(&GRABS).await else {
+        warn!(clip = %name, at_ms, "frame grab timed out waiting for a slot");
+        return (StatusCode::GATEWAY_TIMEOUT, "frame grab timed out").into_response();
+    };
     // The permit rides with the decode, not the request: a timed-out or
     // disconnected request leaves its blocking task running, and that task
     // still holds one of the two slots until `grab` returns.
@@ -242,6 +257,17 @@ pub async fn run(player: SharedPlayer) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn grab_slot_gives_up_after_the_budget_when_every_slot_is_held() {
+        static ONE: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+        let held = grab_slot(&ONE).await.expect("a free slot is handed out");
+        let started = tokio::time::Instant::now();
+        assert!(grab_slot(&ONE).await.is_none());
+        assert_eq!(started.elapsed(), crate::frame::BUDGET);
+        drop(held);
+        assert!(grab_slot(&ONE).await.is_some());
+    }
 
     #[test]
     fn ready_maps_pipeline_state_to_status() {
