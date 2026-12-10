@@ -147,7 +147,9 @@ fn make_fakesink_branch() -> Result<Vec<gst::Element>> {
 /// Add a branch's elements to the pipeline, chain them in order, and feed the
 /// first one from a fresh tee request pad. Leaves the elements' states alone:
 /// a branch added before the pipeline starts follows it up, and one attached
-/// mid-stream is started by its caller.
+/// mid-stream is started by its caller. A branch that fails to link is taken
+/// back out, so a caller that retries does not pile dead elements into the
+/// pipeline.
 pub(crate) fn link_branch(
     pipeline: &gst::Pipeline,
     tee: &gst::Element,
@@ -155,9 +157,11 @@ pub(crate) fn link_branch(
 ) -> Result<()> {
     let refs: Vec<&gst::Element> = elements.iter().collect();
     pipeline.add_many(&refs)?;
-    gst::Element::link_many(&refs)?;
-    tee.link(&elements[0])?;
-    Ok(())
+    let linked = gst::Element::link_many(&refs).and_then(|()| tee.link(&elements[0]));
+    if linked.is_err() {
+        pipeline.remove_many(&refs).ok();
+    }
+    Ok(linked?)
 }
 
 pub(crate) struct Output {
@@ -346,6 +350,28 @@ mod tests {
             "rtsp://localhost:8554/dashcam".to_string(),
         )
         .unwrap()
+    }
+
+    #[test]
+    fn link_branch_removes_a_branch_that_fails_to_link() {
+        let out = map_only_output();
+        let children = out.pipeline.children().len();
+        let pads = out.tee.src_pads().len();
+        // Audio into video: no common caps, so the chain cannot link.
+        let unlinkable =
+            ["audioconvert", "videoconvert"].map(|f| gst::ElementFactory::make(f).build().unwrap());
+        for _ in 0..3 {
+            assert!(link_branch(&out.pipeline, &out.tee, &unlinkable).is_err());
+        }
+        assert_eq!(out.pipeline.children().len(), children);
+        assert_eq!(out.tee.src_pads().len(), pads);
+
+        // The tee end failing: a branch that chains but cannot take the tee.
+        out.tee.set_property("allow-not-linked", false);
+        let no_sink = [gst::ElementFactory::make("videotestsrc").build().unwrap()];
+        assert!(link_branch(&out.pipeline, &out.tee, &no_sink).is_err());
+        assert_eq!(out.pipeline.children().len(), children);
+        assert_eq!(out.tee.src_pads().len(), pads);
     }
 
     /// `on_error` decides whether a bus error is survivable, so a false
