@@ -1122,12 +1122,6 @@ async fn sigterm_exits_clean() {
     let mut p = start_playout(corpus(), Some(nport), mport, "youtube");
     wait_ready(p.http);
 
-    // TEMPORARY: proves thread_dump works on the CI runner; dropped before review.
-    if std::env::var_os("CI").is_some() {
-        let dump = thread_dump(&p);
-        assert!(dump.contains("(LWP ") && dump.contains("#0 "), "{dump}");
-    }
-
     let pid = p.proc.0.id().to_string();
     assert!(
         Command::new("kill")
