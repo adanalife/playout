@@ -22,12 +22,13 @@ env:
   NATS_VERSION: 2.14.3
   # -ugly (x264enc), -libav (h264 decode), -rtsp (rtspclientsink), and -tools
   # (gst-launch, clip generation) are for the behavior harness; the two -dev
-  # packages are what the gstreamer crate builds against.
+  # packages are what the gstreamer crate builds against. gdb is how a behavior
+  # test that times out on a hung playout dumps its threads' stacks.
   GST_PACKAGES: >-
     libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
     gstreamer1.0-plugins-good gstreamer1.0-plugins-bad
     gstreamer1.0-plugins-ugly gstreamer1.0-libav
-    gstreamer1.0-rtsp gstreamer1.0-tools
+    gstreamer1.0-rtsp gstreamer1.0-tools gdb
 
 jobs:
   test:
@@ -57,7 +58,10 @@ jobs:
       #
       # ImageVersion is in the key on purpose: `apt-get -d` downloads only what
       # the runner image is missing, so a cache from an older image can be an
-      # incomplete set. A new image release earns a fresh download.
+      # incomplete set. A new image release earns a fresh download. So does an
+      # edit to this file, which is where GST_PACKAGES lives: a cache keyed on the
+      # image alone would keep serving the old list's .debs and dpkg would never
+      # see a package added to it.
       # ImageVersion is the runner's OS environment, which the `env` context
       # cannot see, so a step hands it to the key as an output.
       - name: Read runner image version
@@ -71,7 +75,7 @@ jobs:
         uses: actions/cache@v6
         with:
           path: ~/gst-debs
-          key: gst-debs-${{ runner.os }}-${{ runner.arch }}-${{ steps.image.outputs.version }}
+          key: gst-debs-${{ runner.os }}-${{ runner.arch }}-${{ steps.image.outputs.version }}-${{ hashFiles('.github/workflows/testing.yml') }}
       - name: Download GStreamer packages
         if: steps.gst-cache.outputs.cache-hit != 'true'
         run: |
