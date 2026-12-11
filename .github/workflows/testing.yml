@@ -95,10 +95,20 @@ jobs:
       # the closure upgrades a package's Pre-Depends (mount and util-linux need
       # the new libblkid1 configured, not just unpacked) the first pass refuses
       # that package. The second pass finds the dependency configured.
+      #
+      # "Everything needed is on disk" holds only for a runner like the one that
+      # filled the cache: two runners on the same ImageVersion can differ, so a
+      # package preinstalled on the first (libjson-glib-1.0-0, for -bad) is
+      # never downloaded and is missing on the second. When both passes fail,
+      # apt fetches just the missing dependencies — the mirror trip the cache
+      # exists to avoid, paid only on that miss.
       - name: Install GStreamer
         run: |
           set -euo pipefail
-          sudo dpkg -i ~/gst-debs/*.deb || sudo dpkg -i ~/gst-debs/*.deb
+          sudo dpkg -i ~/gst-debs/*.deb || sudo dpkg -i ~/gst-debs/*.deb || {
+            sudo apt-get update
+            sudo apt-get install -f -y --no-install-recommends
+          }
           pkg-config --modversion gstreamer-1.0 glib-2.0
       # Real MediaMTX + NATS for tests/behavior.rs. The tests skip when these
       # are missing, so PLAYOUT_TOOLS_REQUIRED below turns a skip here into a
