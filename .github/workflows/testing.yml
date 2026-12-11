@@ -22,12 +22,13 @@ env:
   NATS_VERSION: 2.14.3
   # -ugly (x264enc), -libav (h264 decode), -rtsp (rtspclientsink), and -tools
   # (gst-launch, clip generation) are for the behavior harness; the two -dev
-  # packages are what the gstreamer crate builds against.
+  # packages are what the gstreamer crate builds against. gdb is how a behavior
+  # test that times out on a hung playout dumps its threads' stacks.
   GST_PACKAGES: >-
     libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
     gstreamer1.0-plugins-good gstreamer1.0-plugins-bad
     gstreamer1.0-plugins-ugly gstreamer1.0-libav
-    gstreamer1.0-rtsp gstreamer1.0-tools
+    gstreamer1.0-rtsp gstreamer1.0-tools gdb
 
 jobs:
   test:
@@ -57,7 +58,10 @@ jobs:
       #
       # ImageVersion is in the key on purpose: `apt-get -d` downloads only what
       # the runner image is missing, so a cache from an older image can be an
-      # incomplete set. A new image release earns a fresh download.
+      # incomplete set. A new image release earns a fresh download. So does an
+      # edit to this file, which is where GST_PACKAGES lives: a cache keyed on the
+      # image alone would keep serving the old list's .debs and dpkg would never
+      # see a package added to it.
       # ImageVersion is the runner's OS environment, which the `env` context
       # cannot see, so a step hands it to the key as an output.
       - name: Read runner image version
@@ -71,7 +75,7 @@ jobs:
         uses: actions/cache@v6
         with:
           path: ~/gst-debs
-          key: gst-debs-${{ runner.os }}-${{ runner.arch }}-${{ steps.image.outputs.version }}
+          key: gst-debs-${{ runner.os }}-${{ runner.arch }}-${{ steps.image.outputs.version }}-${{ hashFiles('.github/workflows/testing.yml') }}
       - name: Download GStreamer packages
         if: steps.gst-cache.outputs.cache-hit != 'true'
         run: |
@@ -91,10 +95,20 @@ jobs:
       # the closure upgrades a package's Pre-Depends (mount and util-linux need
       # the new libblkid1 configured, not just unpacked) the first pass refuses
       # that package. The second pass finds the dependency configured.
+      #
+      # "Everything needed is on disk" holds only for a runner like the one that
+      # filled the cache: two runners on the same ImageVersion can differ, so a
+      # package preinstalled on the first (libjson-glib-1.0-0, for -bad) is
+      # never downloaded and is missing on the second. When both passes fail,
+      # apt fetches just the missing dependencies — the mirror trip the cache
+      # exists to avoid, paid only on that miss.
       - name: Install GStreamer
         run: |
           set -euo pipefail
-          sudo dpkg -i ~/gst-debs/*.deb || sudo dpkg -i ~/gst-debs/*.deb
+          sudo dpkg -i ~/gst-debs/*.deb || sudo dpkg -i ~/gst-debs/*.deb || {
+            sudo apt-get update
+            sudo apt-get install -f -y --no-install-recommends
+          }
           pkg-config --modversion gstreamer-1.0 glib-2.0
       # Real MediaMTX + NATS for tests/behavior.rs. The tests skip when these
       # are missing, so PLAYOUT_TOOLS_REQUIRED below turns a skip here into a

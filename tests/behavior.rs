@@ -307,6 +307,32 @@ fn start_playout_with(
     }
 }
 
+/// Every thread's backtrace from a live playout, for a test about to fail on a
+/// hang: the log can only say what stopped happening, the stacks say where.
+/// Linux CI only — gdb through passwordless sudo, since Yama's ptrace scope
+/// refuses an attach from a process that isn't the target's parent. Anywhere
+/// else it says why there is no dump rather than failing the failure.
+fn thread_dump(p: &Playout) -> String {
+    let pid = p.proc.0.id().to_string();
+    let bt = [
+        "-n",
+        "gdb",
+        "-p",
+        &pid,
+        "-batch",
+        "-ex",
+        "thread apply all bt",
+    ];
+    match Command::new("sudo").args(bt).output() {
+        Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).into_owned(),
+        Ok(o) => format!(
+            "no thread dump: {}",
+            String::from_utf8_lossy(&o.stderr).trim()
+        ),
+        Err(e) => format!("no thread dump: {e}"),
+    }
+}
+
 /// Minimal HTTP/1.0 GET returning (status, exact body bytes) — hand-rolled so
 /// byte-exactness assertions (`/playout/current` must be basename-only, no
 /// trailing newline) test the real wire, not a client's trimming.
@@ -1137,9 +1163,13 @@ async fn a_command_during_a_pending_seek_still_lands() {
         // window, not after the seek has finished.
         let deadline = Instant::now() + Duration::from_secs(20);
         while current(p.http) != "clip_b.mp4" {
+            // Both CI failures stopped logging right after the seeked clip's
+            // spawn line: no seek completion, no promotion — the main loop's
+            // own callbacks — so the stacks are what says where it stuck.
             assert!(
                 Instant::now() < deadline,
-                "round {round}: play.at never landed"
+                "round {round}: play.at never landed\n{}",
+                thread_dump(&p)
             );
             std::thread::sleep(Duration::from_millis(5));
         }
