@@ -2,6 +2,16 @@
 
 <!-- towncrier release notes start -->
 
+## [v1.5.4] — 2026-12-12
+
+### Fixed
+
+- The lastplayed stream declaration retries with backoff until JetStream accepts it, instead of giving up after one failed attempt and dropping every position update until the next restart. ([#265](https://github.com/adanalife/playout/pull/265))
+
+### CI / Tooling
+
+- A behavior test that times out waiting on a hung playout prints every thread's backtrace (gdb in CI), the GStreamer package cache refreshes when the package list changes, and a cache missing a dependency fetches it instead of failing the install. ([#264](https://github.com/adanalife/playout/pull/264))
+
 ## [v1.5.3] — 2026-12-10
 
 ### Fixed
