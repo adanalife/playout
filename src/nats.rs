@@ -109,8 +109,8 @@ pub async fn connect(env: String, platform: String, url: String) -> Option<Contr
     wait_for_connect(&client, Duration::from_secs(10)).await;
 
     // Idempotent: the stream outlives any single instance, so most boots find
-    // it already declared. A config mismatch just logs — the stream still
-    // exists, so publishes to its subject are captured either way.
+    // it already declared, and get-or-create leaves an existing stream's
+    // config alone rather than erroring on a mismatch.
     let cfg = jetstream::stream::Config {
         name: LASTPLAYED_STREAM.to_string(),
         subjects: vec![format!("{}.*", subject(&env, "lastplayed"))],
@@ -122,20 +122,32 @@ pub async fn connect(env: String, platform: String, url: String) -> Option<Contr
     // timeout, delaying first frame by that much for a stream nobody can read
     // yet. Hand it to a task that waits for a connection first — boot proceeds
     // either way, and the stream is still declared the moment NATS appears.
+    // It retries until the stream exists: without it every ticker publish is
+    // dropped for the life of the process and the next boot cold-starts.
     let ensure = client.clone();
-    tokio::spawn(async move {
-        while ensure.connection_state() != async_nats::connection::State::Connected {
-            tokio::time::sleep(Duration::from_secs(1)).await;
-        }
-        if let Err(e) = jetstream::new(ensure).create_stream(cfg).await {
-            warn!(err = %e, "ensure lastplayed stream failed");
-        }
-    });
+    tokio::spawn(ensure_lastplayed_stream(ensure, cfg));
     Some(Control {
         client,
         env,
         platform,
     })
+}
+
+/// Declare the lastplayed stream once NATS is connected, retrying with capped
+/// exponential backoff until JetStream accepts it.
+async fn ensure_lastplayed_stream(client: async_nats::Client, cfg: jetstream::stream::Config) {
+    let js = jetstream::new(client.clone());
+    let mut backoff = Duration::from_secs(1);
+    loop {
+        if client.connection_state() == async_nats::connection::State::Connected {
+            match js.get_or_create_stream(cfg.clone()).await {
+                Ok(_) => return,
+                Err(e) => warn!(err = %e, retry_in = ?backoff, "ensure lastplayed stream failed"),
+            }
+        }
+        tokio::time::sleep(backoff).await;
+        backoff = (backoff * 2).min(Duration::from_secs(60));
+    }
 }
 
 /// Poll the client's connection state until it's connected or `timeout`
