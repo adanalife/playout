@@ -282,7 +282,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn clip_honours_a_range_request() {
+    async fn clip_honors_a_range_request() {
         let dir = std::env::temp_dir().join(format!("playout-clip-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("a.MP4");
