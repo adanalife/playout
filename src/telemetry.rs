@@ -207,7 +207,7 @@ pub fn spawn_recorder(player: SharedPlayer) {
             .u64_gauge("playout_nats_connected")
             .with_description(
                 "1 while the NATS control-plane connection is up, 0 while down. A 0 means \
-                 playback commands (find/goto/timewarp/skip) are being dropped even though the \
+                 playback commands (play.*, skip, back, seek) are being dropped even though the \
                  corpus still loops — catches the boot-race where playout starts before NATS.",
             )
             .build();
