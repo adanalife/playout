@@ -328,8 +328,9 @@ class PlayoutInstance(Construct):
             # ready-while-waiting is what lets a RollingUpdate SIGTERM the
             # old pod so the path frees. Known ceiling: rtspclientsink in
             # RECORD mode reports PLAYING without proving data flow, so a
-            # wedged-at-preroll pipeline still passes — the RTSP-DESCRIBE
-            # watchdog is the real dead-publish detector.
+            # wedged pipeline still passes — the in-process watchdogs are
+            # the real detectors: RTSP DESCRIBE for a dead publish, the
+            # output-frame count for a pipeline that emits nothing.
             "readinessProbe": {
                 "httpGet": {"path": "/health/ready", "port": "http"},
                 "periodSeconds": 10,

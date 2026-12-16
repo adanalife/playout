@@ -13,10 +13,10 @@ permissions:
   contents: read
 
 # Everything the test job installs, declared in one place so each cache key and
-# the thing it keys derive from the same value and can't drift apart. MediaMTX is
-# also mirrored for the Dockerfile (adanalife/infra's mirror-base-images.yml);
-# keep the versions in step
-# when bumping.
+# the thing it keys derive from the same value and can't drift apart. The
+# cluster's relays run MediaMTX from a GHCR mirror whose tag is pinned in
+# adanalife/infra's mirror-base-images.yml; keep the versions in step when
+# bumping.
 env:
   MEDIAMTX_VERSION: 1.19.2
   NATS_VERSION: 2.14.3

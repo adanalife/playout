@@ -8,8 +8,8 @@
 //! been up and prove nothing about frames), a tee-sink pad probe counts
 //! output frames and timestamp gaps (true output fps and visible-stall
 //! detection — the only signal that goes flat when the pipeline wedges),
-//! and counters track clip spawns (every
-//! boundary or redirect), clip errors, and NATS commands by verb. ponytail:
+//! and counters track clip spawns (every boundary or redirect), clip
+//! errors, and NATS commands by verb. ponytail:
 //! no per-boundary drift histogram yet — the spawn log lines carry what
 //! drift analysis needs; add one if dashboards outgrow log-based analysis.
 
