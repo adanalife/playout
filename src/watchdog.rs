@@ -342,7 +342,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn dies_on_exactly_the_threshold_of_consecutive_failures() {
         let (probes, died) = drive(&[false, false, false], 10).await;
-        assert!(died, "watchdog never declared the publish dead");
+        assert!(died, "watch never ran on_dead");
         // Exactly the threshold, not one probe more or fewer: firing early
         // restarts the pod on a blip, firing late leaves a dead publish airing.
         assert_eq!(probes, FAILURE_THRESHOLD as usize);
