@@ -4,9 +4,8 @@
 # playout onto the Pi 5. Add an arm64 leg if that changes.
 #
 # Bases come from the GHCR mirrors (adanalife/infra's mirror-base-images.yml),
-# never Docker Hub:
-# Hub's pull rate limit repeatedly broke fleet CI (manifest GETs count against
-# the quota even on full layer-cache hits).
+# never Docker Hub: Hub's pull rate limit repeatedly broke fleet CI (manifest
+# GETs count against the quota even on full layer-cache hits).
 FROM ghcr.io/adanalife/mirror/rust:1.97-trixie AS build
 
 # DL3008: deliberately unpinned — Debian apt versions age out of the repo, so

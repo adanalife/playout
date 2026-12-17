@@ -1163,9 +1163,9 @@ async fn a_command_during_a_pending_seek_still_lands() {
         // window, not after the seek has finished.
         let deadline = Instant::now() + Duration::from_secs(20);
         while current(p.http) != "clip_b.mp4" {
-            // Both CI failures stopped logging right after the seeked clip's
-            // spawn line: no seek completion, no promotion — the main loop's
-            // own callbacks — so the stacks are what says where it stuck.
+            // A hang here leaves a log that ends at the seeked clip's spawn
+            // line: no seek completion, no promotion — the main loop's own
+            // callbacks — so the stacks are what says where it stuck.
             assert!(
                 Instant::now() < deadline,
                 "round {round}: play.at never landed\n{}",

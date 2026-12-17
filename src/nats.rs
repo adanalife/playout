@@ -122,8 +122,9 @@ pub async fn connect(env: String, platform: String, url: String) -> Option<Contr
     // timeout, delaying first frame by that much for a stream nobody can read
     // yet. Hand it to a task that waits for a connection first — boot proceeds
     // either way, and the stream is still declared the moment NATS appears.
-    // It retries until the stream exists: without it every ticker publish is
-    // dropped for the life of the process and the next boot cold-starts.
+    // The task retries until the stream exists: with no stream every ticker
+    // publish is dropped for the life of the process and the next boot
+    // cold-starts.
     let ensure = client.clone();
     tokio::spawn(ensure_lastplayed_stream(ensure, cfg));
     Some(Control {

@@ -4,9 +4,9 @@
 //! /health/ready alone misses exactly this failure.
 //! Exit non-zero and let k8s restart the pod; resume comes from JetStream.
 //!
-//! A second watchdog on the same loop watches the output-frame counter, for
-//! the wedge that keeps both PLAYING and the RTSP session: no frame leaves
-//! the pipeline, with or without a publish attached.
+//! A second watchdog runs the same decision loop over the output-frame
+//! counter, for the wedge that keeps both PLAYING and the RTSP session: no
+//! frame leaves the pipeline, with or without a publish attached.
 
 use anyhow::{Context, Result, bail};
 use std::future::Future;
@@ -142,9 +142,10 @@ fn advanced(last: &mut u64, now: u64) -> Result<()> {
 }
 
 /// Probe the output-frame counter every `INTERVAL`; after `FAILURE_THRESHOLD`
-/// consecutive probes with no new frame (60–90s of nothing leaving the tee),
-/// invoke `on_dead`. `INITIAL_DELAY` covers preroll, when the count is
-/// legitimately still 0.
+/// consecutive probes with no new frame (90–120s of nothing leaving the tee:
+/// a probe fails only once a whole interval has passed without one), invoke
+/// `on_dead`. `INITIAL_DELAY` covers preroll, when the count is legitimately
+/// still 0.
 pub async fn run_frames(frames: impl Fn() -> u64, on_dead: impl Fn()) {
     let mut last = 0u64;
     watch(
@@ -312,7 +313,7 @@ mod tests {
 
     /// Drives `watch` with scripted probe outcomes (`true` = healthy), falling
     /// back to healthy once the script runs out. Returns (probe count, whether
-    /// the watchdog declared the publish dead). `start_paused` runs the callers
+    /// the watchdog fired). `start_paused` runs the callers
     /// on tokio's virtual clock, so the 30s delay and intervals cost no wall
     /// time; `cap_intervals` bounds a watchdog that correctly never fires.
     async fn drive(outcomes: &[bool], cap_intervals: u32) -> (usize, bool) {
