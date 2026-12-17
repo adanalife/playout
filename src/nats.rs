@@ -353,7 +353,8 @@ fn dispatch(player: &SharedPlayer, verb: &str, payload: &[u8]) {
 
 #[cfg(test)]
 mod tests {
-    use super::{LASTPLAYED_STREAM, subject, verb_of};
+    use super::{LASTPLAYED_STREAM, dispatch, subject, verb_of};
+    use crate::player::Player;
 
     /// The wire names are the contract tripbot and the console speak; they
     /// must stay byte-exact.
@@ -389,5 +390,66 @@ mod tests {
             None
         );
         assert_eq!(verb_of("other.subject", base, "youtube"), None);
+    }
+
+    /// What each verb does with a payload, read off the prerolled clip: the
+    /// clip on air never changes here, so every move starts from clip 0.
+    #[test]
+    fn dispatch_keeps_a_move_whose_detail_is_unreadable_and_drops_an_unreadable_target() {
+        let player = Player::idle(&["s1", "s1", "s1", "s2"], &["s1"]);
+        player.spawn(0, 0);
+        let preroll = |verb: &str, payload: &str| {
+            dispatch(&player, verb, payload.as_bytes());
+            player.queue().get(1).copied()
+        };
+
+        // Keys beyond the ones acted on are the envelope's, and ignored.
+        let at = r#"{"emitted_at":"x","file":"clip_2.mp4","position_ms":5000}"#;
+        assert_eq!(preroll("play.at", at), Some((2, 5000)));
+        assert_eq!(
+            preroll("play.file", r#"{"file":"clip_1.mp4"}"#),
+            Some((1, 0))
+        );
+        assert_eq!(preroll("skip", r#"{"n":2}"#), Some((2, 0)));
+
+        // The count is the detail: without one the move is a single clip.
+        assert_eq!(preroll("skip", "not json"), Some((1, 0)));
+        assert_eq!(preroll("back", "not json"), Some((2, 0)));
+        assert_eq!(preroll("skip", "{}"), Some((1, 0)));
+
+        // The target is the command: without one nothing moves.
+        for (verb, payload) in [
+            ("play.file", r#"{"renamed":"clip_2.mp4"}"#),
+            ("play.at", "not json"),
+            ("play.file", r#"{"file":"nope.mp4"}"#),
+            ("jump", r#"{"file":"clip_2.mp4"}"#),
+        ] {
+            assert_eq!(preroll(verb, payload), Some((1, 0)), "{verb} {payload}");
+        }
+
+        // The corpus is the detail: without one the pick comes from the mode.
+        assert_eq!(preroll("play.random", r#"{"corpus":"s2"}"#), Some((3, 0)));
+        assert_eq!(*player.riding.lock().unwrap(), Some("s2"));
+        let (index, _) = preroll("play.random", "not json").unwrap();
+        assert!(index < 3, "picked {index}");
+        assert_eq!(*player.riding.lock().unwrap(), None);
+    }
+
+    #[test]
+    fn playlist_mode_drops_unknown_names_and_needs_a_readable_set() {
+        let player = Player::idle(&["s1", "s2"], &["s1"]);
+        let mode = |payload: &str| {
+            dispatch(&player, "playlist.mode", payload.as_bytes());
+            player.mode.lock().unwrap().clone()
+        };
+        assert_eq!(mode(r#"{"corpora":["s9","s2"]}"#), ["s2"]);
+        for payload in [
+            r#"{"corpora":["s9"]}"#,
+            r#"{"corpora":[]}"#,
+            "{}",
+            "not json",
+        ] {
+            assert_eq!(mode(payload), ["s2"], "{payload}");
+        }
     }
 }
