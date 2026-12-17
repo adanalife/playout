@@ -2,6 +2,12 @@
 
 <!-- towncrier release notes start -->
 
+## [v1.5.5] — 2026-12-17
+
+### Fixed
+
+- The `playout_nats_connected` metric's description names the commands playout subscribes to (`play.*`, `skip`, `back`, `seek`). ([#268](https://github.com/adanalife/playout/pull/268))
+
 ## [v1.5.4] — 2026-12-12
 
 ### Fixed
