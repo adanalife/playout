@@ -808,9 +808,179 @@ impl Player {
 }
 
 #[cfg(test)]
+impl Player {
+    /// A player over a NULL-state pipeline: one `clip_<i>.mp4` per entry of
+    /// `corpora`, nothing on disk. Clip bins spawn and tear down but never
+    /// stream, so the clip list is the whole observable state.
+    pub(crate) fn idle(corpora: &[&'static str], mode: &[&'static str]) -> SharedPlayer {
+        gst::init().unwrap();
+        let pipeline = gst::Pipeline::new();
+        let concat = gst::ElementFactory::make("concat").build().unwrap();
+        pipeline.add(&concat).unwrap();
+        Arc::new(Player {
+            pipeline,
+            concat,
+            files: (0..corpora.len())
+                .map(|i| PathBuf::from(format!("/corpus/clip_{i}.mp4")))
+                .collect(),
+            parked_dirs: Vec::new(),
+            corpora: corpora.to_vec(),
+            mode: Mutex::new(mode.to_vec()),
+            riding: Mutex::new(None),
+            clips: Mutex::new(Vec::new()),
+            passthrough: true,
+            recoveries: AtomicUsize::new(0),
+            durations: Mutex::new(HashMap::new()),
+        })
+    }
+
+    /// (playlist index, start offset ms) of each live clip, in play order.
+    pub(crate) fn queue(&self) -> Vec<(usize, i64)> {
+        let clips = self.clips.lock().unwrap();
+        clips.iter().map(|c| (c.index, c.offset_ms)).collect()
+    }
+}
+
+#[cfg(test)]
 mod tests {
+    use super::{Player, gst};
     use super::{corpus_of, indices_in, next_index, parse_corpora, should_seek_to, step_in_mode};
+    use gst::prelude::*;
     use std::path::Path;
+
+    /// Clip bins under the pipeline (everything but concat) and the concat
+    /// pads they hold: a torn-down clip must give up both.
+    fn bins_and_pads(p: &Player) -> (usize, usize) {
+        (p.pipeline.children().len() - 1, p.concat.sink_pads().len())
+    }
+
+    fn bin(p: &Player, k: usize) -> gst::Element {
+        p.clips.lock().unwrap()[k].bin.clone()
+    }
+
+    /// An EOS sent to a clip still waiting on its seek is dropped by the
+    /// seek's probes, so a redirect that relied on it would sit behind the
+    /// whole clip. The clip is cut on the spot instead.
+    #[test]
+    fn a_redirect_cuts_an_active_clip_whose_seek_is_pending() {
+        let p = Player::idle(&["s1"; 3], &["s1"]);
+        p.spawn(1, 5000);
+        p.spawn(2, 0);
+        // Not yet stamped active: the playhead is the offset it will start at.
+        assert_eq!(p.playhead(), Some(("clip_1.mp4".to_string(), 5000)));
+
+        p.back(1);
+        // The target is on air with its own successor prerolled behind it.
+        assert_eq!(p.queue(), [(0, 0), (1, 0)]);
+        assert_eq!(p.current_basename().as_deref(), Some("clip_0.mp4"));
+        assert_eq!(bins_and_pads(&p), (2, 2));
+    }
+
+    /// A clip past its seek ends the ordinary way: the redirect swaps the
+    /// preroll and the clip on air stays until its EOS reaches concat.
+    #[test]
+    fn a_redirect_swaps_the_preroll_and_the_boundary_promotes_it() {
+        let p = Player::idle(&["s1"; 3], &["s1"]);
+        p.spawn(1, 0);
+        p.spawn(2, 0);
+
+        p.back(1);
+        assert_eq!(p.queue(), [(1, 0), (0, 0)]);
+        assert_eq!(bins_and_pads(&p), (2, 2));
+
+        let (finished, pad) = {
+            let clips = p.clips.lock().unwrap();
+            (clips[0].bin.clone(), clips[0].pad.clone())
+        };
+        p.on_clip_eos(&finished, &pad);
+        assert_eq!(p.queue(), [(0, 0), (1, 0)]);
+        assert_eq!(bins_and_pads(&p), (2, 2));
+    }
+
+    #[test]
+    fn a_failed_clip_is_replaced_by_the_one_after_it() {
+        let p = Player::idle(&["s1"; 4], &["s1"]);
+        p.spawn(0, 0);
+        p.spawn(1, 0);
+
+        // The preroll fails: the clip after it takes its place. The active
+        // clip's successor would be the bad clip again.
+        let bad = bin(&p, 1);
+        assert!(p.on_clip_error(bad.upcast_ref()));
+        assert_eq!(p.queue(), [(0, 0), (2, 0)]);
+
+        // The clip on air fails: the preroll is promoted, its successor prerolled.
+        assert!(p.on_clip_error(bin(&p, 0).upcast_ref()));
+        assert_eq!(p.queue(), [(2, 0), (3, 0)]);
+        assert_eq!(bins_and_pads(&p), (2, 2));
+
+        // A late message from a bin already torn down is absorbed and moves nothing.
+        assert!(p.on_clip_error(bad.upcast_ref()));
+        // An error from under the pipeline that no clip owns is not absorbed.
+        assert!(!p.on_clip_error(p.concat.upcast_ref()));
+        assert_eq!(p.queue(), [(2, 0), (3, 0)]);
+    }
+
+    #[test]
+    fn only_consecutive_failures_past_the_playlist_length_are_fatal() {
+        let p = Player::idle(&["s1"; 3], &["s1"]);
+        p.spawn(0, 0);
+        p.spawn(1, 0);
+        let fail_preroll = || p.on_clip_error(bin(&p, 1).upcast_ref());
+
+        // One failure per playlist entry is absorbed.
+        assert!((0..3).all(|_| fail_preroll()));
+        // A clip that plays to its end clears the count.
+        let (finished, pad) = {
+            let clips = p.clips.lock().unwrap();
+            (clips[0].bin.clone(), clips[0].pad.clone())
+        };
+        p.on_clip_eos(&finished, &pad);
+        assert!((0..3).all(|_| fail_preroll()));
+        // One more with nothing played in between: the corpus is bad.
+        assert!(!fail_preroll());
+    }
+
+    #[test]
+    fn a_mode_change_repicks_the_preroll_and_a_set_with_no_clips_is_refused() {
+        let p = Player::idle(&["s1", "s1", "s2", "s2"], &["s1"]);
+        p.spawn(0, 0);
+        p.spawn(1, 0);
+        *p.riding.lock().unwrap() = Some("s2");
+
+        p.set_mode(vec!["s2fast"]);
+        assert_eq!(*p.mode.lock().unwrap(), ["s1"]);
+        assert_eq!(*p.riding.lock().unwrap(), Some("s2"));
+        assert_eq!(p.queue(), [(0, 0), (1, 0)]);
+
+        // The clip on air plays out; what follows it comes from the new mode.
+        p.set_mode(vec!["s2"]);
+        assert_eq!(*p.mode.lock().unwrap(), ["s2"]);
+        assert_eq!(*p.riding.lock().unwrap(), None);
+        assert_eq!(p.queue(), [(0, 0), (2, 0)]);
+        assert_eq!(bins_and_pads(&p), (2, 2));
+    }
+
+    #[test]
+    fn play_random_rides_only_a_corpus_outside_the_mode() {
+        let p = Player::idle(&["s1", "s1", "s2", "s2"], &["s1"]);
+        p.spawn(0, 0);
+        let riding = || *p.riding.lock().unwrap();
+
+        p.play_random(Some("s2"));
+        assert!([2, 3].contains(&p.queue()[1].0));
+        assert_eq!(riding(), Some("s2"));
+
+        // In the mode already, with no clips, unknown, or unnamed: each is the
+        // ordinary rotation, and ends the ride the sneak before it began.
+        for corpus in [Some("s1"), Some("s2fast"), Some("s9"), None] {
+            p.play_random(Some("s2"));
+            p.play_random(corpus);
+            assert!([0, 1].contains(&p.queue()[1].0), "{corpus:?}");
+            assert_eq!(riding(), None, "{corpus:?}");
+        }
+        assert_eq!(bins_and_pads(&p), (2, 2));
+    }
 
     #[test]
     fn skip_wraps_and_floors_to_one() {
