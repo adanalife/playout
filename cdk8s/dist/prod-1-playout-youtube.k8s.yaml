@@ -78,7 +78,7 @@ spec:
               readOnly: true
           resources:
             requests:
-              cpu: "2"
+              cpu: 200m
               memory: 512Mi
             limits:
               memory: 1Gi
