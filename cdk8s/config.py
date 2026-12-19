@@ -111,7 +111,11 @@ ENVS: dict[str, EnvConfig] = {
         platforms=SUPPORTED_PLATFORMS,
         image_tag="latest",  # overridden by the versions.yaml pin
         dashcam_claim="vlc-dashcam-local",  # corpus copy on the minipc's T5 USB SSD
-        cpu_request="2",
+        # A floor, not a size: stream-copy draws 30-40m steady and stays under
+        # 150m through clip boundaries and still grabs. Nothing caps CPU, so the
+        # request only bites on a saturated node, where it is the share this
+        # pod is guaranteed — it sits just above the peak.
+        cpu_request="200m",
         priority_class="prod-stream",
         # Stream-copy the uniform corpus straight to MediaMTX. x264 is
         # disqualified here: it can't hold 1080p60 realtime on this box
@@ -127,7 +131,7 @@ ENVS: dict[str, EnvConfig] = {
         # live by a console scale-up.
         platforms=SUPPORTED_PLATFORMS,
         # Same encode mode as prod so the stage soak transfers.
-        cpu_request="2",
+        cpu_request="200m",
         encoder="passthrough",
         parked_claim="dashcam-parked",
     ),
