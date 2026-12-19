@@ -2,6 +2,21 @@
 
 <!-- towncrier release notes start -->
 
+## [v1.5.6] — 2026-12-19
+
+### Changed
+
+- Each instance requests 200m CPU instead of 2 cores. Stream-copy draws 30-40m and peaks under 150m, so the old request held about 1.8 cores per instance that nothing could use. ([#272](https://github.com/adanalife/playout/pull/272))
+
+### CI / Tooling
+
+- Unit tests drive the player's clip list on an idle pipeline: the cut of a clip whose seek is pending, failed-clip replacement and its consecutive-failure limit, mode changes, the `play.random` sneak, and command payloads that cannot be read. ([#270](https://github.com/adanalife/playout/pull/270))
+- A failed scheduled lint or security sweep is reported to the alerts channel. ([#271](https://github.com/adanalife/playout/pull/271))
+
+### Misc
+
+- Comments give the frame watchdog's real 90–120s firing window, say where the MediaMTX mirror is consumed, and describe both in-process watchdogs beside the readiness probe. ([#267](https://github.com/adanalife/playout/pull/267))
+
 ## [v1.5.5] — 2026-12-17
 
 ### Fixed
