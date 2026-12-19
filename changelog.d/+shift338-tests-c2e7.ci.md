@@ -1,1 +1,0 @@
-Unit tests drive the player's clip list on an idle pipeline: the cut of a clip whose seek is pending, failed-clip replacement and its consecutive-failure limit, mode changes, the `play.random` sneak, and command payloads that cannot be read.
