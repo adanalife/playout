@@ -1,6 +1,6 @@
 [package]
 name = "playout"
-version = "1.5.5"
+version = "1.5.6"
 edition = "2024"
 description = "Gapless dashcam playout server: one long-lived encoder, RTSP out"
 license = "MIT"
