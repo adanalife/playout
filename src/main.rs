@@ -143,6 +143,32 @@ fn tee_branches(output: &str, passthrough: bool) -> Result<(bool, bool)> {
     })
 }
 
+/// How long a clean exit may take once the process has given up. A healthy
+/// teardown is a second or two.
+const TEARDOWN_GRACE: Duration = Duration::from_secs(20);
+
+/// Give up on the process: flag the failure and quit the main loop, so it exits
+/// non-zero through the normal teardown — and `exit` outright if that teardown
+/// has not finished within `grace`. The teardown runs on the machinery that
+/// just failed: a main loop blocked in a callback never sees the quit, and
+/// stopping the pipeline joins its streaming threads, one of which may be
+/// parked in a read that never returns. Liveness answers 200 the whole time,
+/// so nothing else would ever restart that pod.
+fn give_up(
+    failed: &AtomicBool,
+    main_loop: &glib::MainLoop,
+    grace: Duration,
+    exit: impl FnOnce() + Send + 'static,
+) {
+    failed.store(true, Ordering::SeqCst);
+    main_loop.quit();
+    std::thread::spawn(move || {
+        std::thread::sleep(grace);
+        error!(?grace, "teardown did not finish after giving up; exiting");
+        exit();
+    });
+}
+
 fn main() -> Result<()> {
     // Reads SENTRY_DSN from the environment; unset (local runs) leaves the
     // client disabled. The environment tag carries the deploy-env id so
@@ -404,8 +430,16 @@ async fn run(platform: String, deployment_env: String) -> Result<()> {
     });
 
     let failed = Arc::new(AtomicBool::new(false));
-    let loop_clone = main_loop.clone();
-    let failed_clone = failed.clone();
+    let fatal = {
+        let failed = failed.clone();
+        let main_loop = main_loop.clone();
+        move || {
+            give_up(&failed, &main_loop, TEARDOWN_GRACE, || {
+                std::process::exit(1)
+            })
+        }
+    };
+    let fatal_bus = fatal.clone();
     let player_bus = Arc::clone(&player);
     let out_bus = out.clone();
     let bus = pipeline.bus().unwrap();
@@ -437,16 +471,14 @@ async fn run(platform: String, deployment_env: String) -> Result<()> {
                         debug = ?err.debug(),
                         "pipeline error"
                     );
-                    failed_clone.store(true, Ordering::SeqCst);
-                    loop_clone.quit();
+                    fatal_bus();
                 }
             }
             gst::MessageView::Eos(_) => {
                 // Clip EOS is dropped at the concat pads; this should be
                 // unreachable for a 24/7 stream.
                 error!("unexpected end of stream");
-                failed_clone.store(true, Ordering::SeqCst);
-                loop_clone.quit();
+                fatal_bus();
             }
             _ => {}
         }
@@ -460,15 +492,10 @@ async fn run(platform: String, deployment_env: String) -> Result<()> {
     // are legitimately publisher-less and must not trip it. The window-only
     // local mode has no relay to watch.
     if let Some(out) = &out {
-        let wd_failed = failed.clone();
-        let wd_loop = main_loop.clone();
         tokio::spawn(watchdog::run(
             rtsp_url.clone(),
             out.publishing_flag(),
-            move || {
-                wd_failed.store(true, Ordering::SeqCst);
-                wd_loop.quit();
-            },
+            fatal.clone(),
         ));
     }
 
@@ -476,14 +503,7 @@ async fn run(platform: String, deployment_env: String) -> Result<()> {
     // the pipeline holds PLAYING and its RTSP session, the clock-derived
     // playhead keeps ticking, and no frame leaves the tee. Ungated — frames
     // flow in every output mode, map-only included.
-    {
-        let wd_failed = failed.clone();
-        let wd_loop = main_loop.clone();
-        tokio::spawn(watchdog::run_frames(telemetry::output_frames, move || {
-            wd_failed.store(true, Ordering::SeqCst);
-            wd_loop.quit();
-        }));
-    }
+    tokio::spawn(watchdog::run_frames(telemetry::output_frames, fatal));
 
     pipeline.set_state(gst::State::Playing)?;
     player.mark_active();
@@ -502,7 +522,28 @@ async fn run(platform: String, deployment_env: String) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{boot_mode, is_frame_gap, scan_video_dir, sends_to_sentry, tee_branches};
+    use super::{boot_mode, give_up, is_frame_gap, scan_video_dir, sends_to_sentry, tee_branches};
+
+    /// The clean exit is asked for at once; the hard one waits out the grace
+    /// and then fires whether or not anything is still listening — here
+    /// nothing is, since no one runs this main loop, which is the stuck case.
+    #[test]
+    fn giving_up_exits_outright_when_the_teardown_never_finishes() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::time::{Duration, Instant};
+
+        let failed = AtomicBool::new(false);
+        let main_loop = gstreamer::glib::MainLoop::new(None, false);
+        let (exit, exited) = std::sync::mpsc::channel();
+        let grace = Duration::from_millis(200);
+        let asked = Instant::now();
+        give_up(&failed, &main_loop, grace, move || {
+            exit.send(Instant::now()).unwrap()
+        });
+        assert!(failed.load(Ordering::SeqCst));
+        let at = exited.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert!(at - asked >= grace, "exited before the grace ran out");
+    }
 
     /// The boot mode is what a restart plays with no word from tripbot, and
     /// the cold-boot clip is drawn from it: a mode matching no clip is a
