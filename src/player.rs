@@ -507,7 +507,10 @@ impl Player {
             offset_ms = 0;
         }
         if offset_ms > 0 {
-            let pos = gst::ClockTime::from_mseconds(offset_ms as u64);
+            // Past ~584 years in ms the nanosecond ClockTime overflows and
+            // panics, and with the duration unknown nothing above has bounded
+            // the offset. A day is past any clip's end.
+            let pos = gst::ClockTime::from_mseconds((offset_ms as u64).min(86_400_000));
             // Passthrough can't decode-trim to an exact frame: snap to the
             // keyframe at/before the target instead (≤ one GOP early, so the
             // playhead the offset seeds runs up to 2s ahead of true position
@@ -874,6 +877,20 @@ mod tests {
         assert_eq!(p.queue(), [(0, 0), (1, 0)]);
         assert_eq!(p.current_basename().as_deref(), Some("clip_0.mp4"));
         assert_eq!(bins_and_pads(&p), (2, 2));
+    }
+
+    /// A bin that never streamed has no duration to bound the offset by, so
+    /// the seek position is what has to stay inside a ClockTime.
+    #[test]
+    fn an_absurd_seek_offset_does_not_panic() {
+        let p = Player::idle(&["s1"; 3], &["s1"]);
+        p.spawn(1, i64::MAX);
+        let (decode, pad) = {
+            let clips = p.clips.lock().unwrap();
+            (clips[0].bin.clone(), clips[0].pad.clone())
+        };
+        p.finish_seek(decode, pad, Default::default(), i64::MAX);
+        assert!(!p.clips.lock().unwrap()[0].seek_pending);
     }
 
     /// A clip past its seek ends the ordinary way: the redirect swaps the
