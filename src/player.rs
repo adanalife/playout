@@ -253,6 +253,11 @@ fn budgeted_durations<'a>(
 /// errs toward seeking.
 const SEEK_TAIL_GUARD_MS: i64 = 2000;
 
+/// How long a spawned clip may go without a decoded pad. A healthy bin has
+/// one within milliseconds of starting; one that outran its own state change
+/// never gets one and posts no error.
+const CLIP_START_DEADLINE: std::time::Duration = std::time::Duration::from_secs(5);
+
 fn should_seek_to(offset_ms: i64, duration_ms: Option<i64>) -> bool {
     if offset_ms <= 0 {
         return false;
@@ -349,6 +354,12 @@ impl Player {
     /// the pipeline always holds the active clip plus the prerolled next.
     /// `offset_ms` seeks the clip before concat reaches it (play.at / resume).
     pub(crate) fn spawn(self: &Arc<Self>, index: usize, offset_ms: i64) {
+        self.spawn_attempt(index, offset_ms, false);
+    }
+
+    /// `spawn`, with `retry` marking the second try at a clip whose first bin
+    /// never produced a pad (see `on_clip_stalled`).
+    fn spawn_attempt(self: &Arc<Self>, index: usize, offset_ms: i64, retry: bool) {
         let uri = self.uri_at(index);
         info!(index, uri = %uri, offset_ms, "spawning clip");
         telemetry::CLIP_SPAWNS.add(1, telemetry::attrs());
@@ -480,6 +491,62 @@ impl Player {
         });
         self.pipeline.add(&decode).expect("adding clip bin");
         decode.sync_state_with_parent().expect("starting clip bin");
+
+        let player = Arc::clone(self);
+        glib::timeout_add_once(CLIP_START_DEADLINE, move || {
+            player.on_clip_stalled(&decode, retry);
+        });
+    }
+
+    /// The start deadline for `bin` has passed. A bin still queued with no
+    /// decoded pad is dead on arrival: nothing will ever flow from it, and
+    /// concat freezes the output the moment it reaches that pad. The file is
+    /// usually fine — the bin lost a startup race — so the first time the same
+    /// clip is spawned again in the same place; a second stall is reported as
+    /// the clip's error, which skips past it. Main loop only.
+    fn on_clip_stalled(self: &Arc<Self>, bin: &gst::Element, retry: bool) {
+        if !bin.src_pads().is_empty() {
+            return;
+        }
+        let Some((pos, index, offset_ms)) = ({
+            let clips = self.clips.lock().unwrap();
+            clips
+                .iter()
+                .position(|c| &c.bin == bin)
+                .map(|pos| (pos, clips[pos].index, clips[pos].offset_ms))
+        }) else {
+            return;
+        };
+        if retry {
+            gst::element_error!(
+                bin,
+                gst::StreamError::Failed,
+                ["no decoded pad within {CLIP_START_DEADLINE:?}, twice"]
+            );
+            return;
+        }
+        telemetry::CLIP_ERRORS.add(1, telemetry::attrs());
+        warn!(
+            index,
+            file = %self.basename_at(index),
+            was_active = pos == 0,
+            "clip never started; spawning it again"
+        );
+        // The replacement must hold a concat pad before the dead one lets go
+        // of its own: concat ends the stream when its last pad is released.
+        // For the active clip that pad has to be the very next one, so the
+        // preroll behind it goes first and `promote` re-picks it.
+        if pos == 0 {
+            self.teardown_preroll();
+        }
+        self.spawn_attempt(index, offset_ms, true);
+        let dead = self.clips.lock().unwrap().remove(pos);
+        self.concat.release_request_pad(&dead.pad);
+        dead.bin.set_state(gst::State::Null).ok();
+        self.pipeline.remove(&dead.bin).ok();
+        if pos == 0 {
+            self.promote();
+        }
     }
 
     /// Complete a pending clip seek from the main loop, then unblock the
@@ -941,6 +1008,51 @@ mod tests {
         p.on_clip_eos(&finished, &pad);
         assert_eq!(p.queue(), [(0, 0), (1, 0)]);
         assert_eq!(bins_and_pads(&p), (2, 2));
+    }
+
+    /// A bin with no decoded pad at its deadline is replaced by a second try
+    /// at the same clip, in the same place in the queue. An idle player's
+    /// bins never stream, so every one of them reads as dead on arrival.
+    #[test]
+    fn a_clip_that_never_started_is_spawned_again_in_place() {
+        let p = Player::idle(&["s1"; 4], &["s1"]);
+        p.spawn(1, 5000);
+        p.spawn(2, 0);
+
+        // The preroll: same clip, still behind the active one.
+        let dead = bin(&p, 1);
+        p.on_clip_stalled(&dead, false);
+        assert_eq!(p.queue(), [(1, 5000), (2, 0)]);
+        assert_ne!(bin(&p, 1), dead);
+        assert_eq!(bins_and_pads(&p), (2, 2));
+
+        // The clip on air: same clip and offset, on the pad concat plays
+        // next, with its successor prerolled again behind it.
+        let dead = bin(&p, 0);
+        p.on_clip_stalled(&dead, false);
+        assert_eq!(p.queue(), [(1, 5000), (2, 0)]);
+        assert_ne!(bin(&p, 0), dead);
+        assert_eq!(bins_and_pads(&p), (2, 2));
+
+        // A deadline for a bin already torn down moves nothing.
+        p.on_clip_stalled(&dead, false);
+        assert_eq!(p.queue(), [(1, 5000), (2, 0)]);
+    }
+
+    /// The second try stalling too is the clip's own failure: it goes to the
+    /// bus as an error from the bin, which the error path skips past.
+    #[test]
+    fn a_second_stall_is_posted_as_the_clips_error() {
+        let p = Player::idle(&["s1"; 3], &["s1"]);
+        p.spawn(0, 0);
+        p.spawn(1, 0);
+        let dead = bin(&p, 1);
+        p.on_clip_stalled(&dead, true);
+
+        let bus = p.pipeline.bus().unwrap();
+        let msg = bus.pop_filtered(&[gst::MessageType::Error]).unwrap();
+        assert!(p.on_clip_error(msg.src().unwrap()));
+        assert_eq!(p.queue(), [(0, 0), (2, 0)]);
     }
 
     #[test]
