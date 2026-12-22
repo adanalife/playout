@@ -1,5 +1,5 @@
 name: dev-image
-# Floating :main image on every main push — what stage-1 deploys
+# Floating :main images on every main push — what stage-1 deploys
 # (imagePullPolicy: Always picks up rebuilds under the tag). amd64 only,
 # same rationale as the Dockerfile.
 # A failed build alerts Discord through the shared workflow's alert job, so
@@ -26,6 +26,16 @@ jobs:
     uses: adanalife/infra/.github/workflows/image.yml@main
     with:
       image: playout
+      build-args: SHA=${{ github.sha }}
+    secrets:
+      DISCORD_WEBHOOK_ALERTS: ${{ secrets.DISCORD_WEBHOOK_ALERTS }}
+
+  # The Dockerfile's `compositor` stage, as an image of its own.
+  compositor:
+    uses: adanalife/infra/.github/workflows/image.yml@main
+    with:
+      image: compositor
+      target: compositor
       build-args: SHA=${{ github.sha }}
     secrets:
       DISCORD_WEBHOOK_ALERTS: ${{ secrets.DISCORD_WEBHOOK_ALERTS }}
