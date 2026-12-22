@@ -72,6 +72,60 @@ off-cluster viewers get TCP transport.
   in a row with no new frame exit the same way — the wedge that holds both
   PLAYING and the RTSP session.
 
+## Compositor
+
+A second binary, `compositor`, does the job downstream of playout: it mixes
+the dashcam relay, the full-screen HUD page and the background-audio bed into
+one program, encodes it once, and pushes it to a platform's RTMP ingest.
+
+```text
+black base ─┐
+dashcam  (rtspsrc → decode) ─┼→ video mixer → tee ─┬─ clock-paced fakesink
+HUD page (wpevideosrc)      ─┘                     ├─ 1 fps JPEG preview
+silence ─┐                                         └─ output ┐
+bed (uridecodebin3 → fader → level) ─┴→ audiomixer → tee ────┴→ H.264 + AAC → flvmux → rtmp2sink
+```
+
+The mixers are fed by permanent test sources and drained by permanent
+fakesinks, so the core keeps time with no input and no output. The dashcam,
+the HUD, the bed and the stream output are each a bin attached to that core: a
+source that errors, ends or is repointed is rebuilt on its own (every 2s until
+it holds), and the output starts, stops and reconnects without the picture
+stopping.
+
+It is controlled over the **obs-websocket v5 protocol** (JSON and MessagePack
+encodings, password auth), so a client that drives OBS drives it unchanged.
+It serves the slice the fleet uses and answers anything else with
+obs-websocket's "unknown request type":
+
+| Requests | |
+|---|---|
+| `GetStreamStatus` `StartStream` `StopStream` `SetStreamServiceSettings` | the stream output; `StreamStateChanged` events |
+| `GetStats` | frame rate, rendered and skipped frames, CPU and memory |
+| `GetInputList` `GetInputSettings` `SetInputSettings` | two inputs: `HUD` (a `url`) and `Background Audio` (`input`, `is_local_file`, `local_file`, `looping`) |
+| `GetMediaInputStatus` | the bed's state; `MediaInputPlaybackEnded` and `InputVolumeMeters` events |
+| `GetCurrentProgramScene` `GetSourceScreenshot` | a JPEG preview of the program |
+| `GetVersion` | |
+
+Configuration is environment variables:
+
+| Variable | Default | |
+|---|---|---|
+| `WIDTH` `HEIGHT` `FPS` | `1920` `1080` `60` | the program canvas |
+| `VIDEO_KBPS` `AUDIO_KBPS` | `6000` `160` | |
+| `DASHCAM_RTSP_URL` | unset | the playout relay; unset leaves the base black |
+| `HUD_URL` | unset | the HUD page; needs the `wpevideosrc` element (Linux only) |
+| `BED_FILE` / `BED_URL` | unset | the bed at boot: a looping local file, or a network stream |
+| `BED_VOLUME` | `0.2` | the bed's fader |
+| `STREAM_SERVER` `STREAM_KEY` | unset | the ingest, e.g. `rtmp://host/app` plus a key |
+| `STREAM_AUTOSTART` | `true` | start the stream at boot when a server and key are set |
+| `WEBSOCKET_PASSWORD` | unset | unset turns authentication off |
+| `WEBSOCKET_PORT` `HTTP_PORT` | `4455` `8080` | the control socket; `/health/ready` and `/version` |
+| `COMPOSITOR_MIXER` `COMPOSITOR_DECODE` `COMPOSITOR_ENCODE` | software elements | launch fragments for the three stages a GPU deployment replaces |
+
+`docker build --target compositor .` builds its image; the default target is
+still playout.
+
 ## Local development
 
 ```sh

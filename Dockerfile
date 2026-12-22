@@ -28,7 +28,7 @@ RUN VERSION=$VERSION SHA=$SHA BUILT_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ) \
     cargo build --release
 
 # Runtime: trixie matches the build stage's glibc and ships GStreamer 1.26.
-FROM ghcr.io/adanalife/mirror/debian:trixie-slim
+FROM ghcr.io/adanalife/mirror/debian:trixie-slim AS base
 
 # x264enc lives in -ugly, rtspclientsink in -rtsp, software H.264 decode in
 # -libav, the VA plugin (vah264enc + hw decode) in -bad; the Intel driver
@@ -48,6 +48,48 @@ RUN sed -i 's/Components: main/Components: main non-free non-free-firmware/' \
     intel-media-va-driver-non-free \
     libva2 \
     && rm -rf /var/lib/apt/lists/*
+
+# The compositor image (`--target compositor`): the shared GStreamer base plus
+# the WebKit source that renders the HUD page. A stage of its own so WebKit
+# and Mesa stay out of the playout image.
+FROM base AS compositor
+
+# wpevideosrc lives in -wpe; it renders through EGL/GLES, which Mesa provides
+# in software when there is no GPU. The font is the fallback for any HUD text
+# the page does not bring a web font for.
+# hadolint ignore=DL3008
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    gstreamer1.0-wpe \
+    libegl1 \
+    libegl-mesa0 \
+    libgles2 \
+    libgl1-mesa-dri \
+    fonts-dejavu-core \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY --from=build /src/target/release/compositor /usr/local/bin/compositor
+
+RUN gst-inspect-1.0 --exists wpevideosrc \
+    && gst-inspect-1.0 --exists compositor \
+    && gst-inspect-1.0 --exists audiomixer \
+    && gst-inspect-1.0 --exists level \
+    && gst-inspect-1.0 --exists jpegenc \
+    && gst-inspect-1.0 --exists avenc_aac \
+    && gst-inspect-1.0 --exists flvmux \
+    && gst-inspect-1.0 --exists rtmp2sink
+
+# WebKit renders the HUD on the CPU and hands over plain frames; the
+# compositor's HUD source asks for exactly that.
+ENV LIBGL_ALWAYS_SOFTWARE=true
+# WebKit's sandbox is bubblewrap, which needs user namespaces a container
+# does not grant, and the web process aborts without it. The only page loaded
+# is the fleet's own onscreens server.
+ENV WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS=1
+
+ENTRYPOINT ["compositor"]
+
+# The playout image: the default target, so a plain `docker build` is playout.
+FROM base AS playout
 
 COPY --from=build /src/target/release/playout /usr/local/bin/playout
 
