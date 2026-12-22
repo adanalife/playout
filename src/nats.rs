@@ -135,16 +135,20 @@ pub async fn connect(env: String, platform: String, url: String) -> Option<Contr
 }
 
 /// Declare the lastplayed stream once NATS is connected, retrying with capped
-/// exponential backoff until JetStream accepts it.
+/// exponential backoff until JetStream accepts it. Only a refused attempt
+/// grows the backoff: a disconnected client is polled every second, so the
+/// stream is declared as soon as NATS is back.
 async fn ensure_lastplayed_stream(client: async_nats::Client, cfg: jetstream::stream::Config) {
     let js = jetstream::new(client.clone());
     let mut backoff = Duration::from_secs(1);
     loop {
-        if client.connection_state() == async_nats::connection::State::Connected {
-            match js.get_or_create_stream(cfg.clone()).await {
-                Ok(_) => return,
-                Err(e) => warn!(err = %e, retry_in = ?backoff, "ensure lastplayed stream failed"),
-            }
+        if client.connection_state() != async_nats::connection::State::Connected {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            continue;
+        }
+        match js.get_or_create_stream(cfg.clone()).await {
+            Ok(_) => return,
+            Err(e) => warn!(err = %e, retry_in = ?backoff, "ensure lastplayed stream failed"),
         }
         tokio::time::sleep(backoff).await;
         backoff = (backoff * 2).min(Duration::from_secs(60));
