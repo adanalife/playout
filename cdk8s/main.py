@@ -1,4 +1,4 @@
-"""Synthesizes cdk8s/dist/<env>-playout-<platform>.k8s.yaml per instance.
+"""Synthesizes cdk8s/dist/<env>-<playout|compositor>-<platform>.k8s.yaml per instance.
 
 Run via `task cdk8s:synth` (uv run --group cdk8s python cdk8s/main.py). Plain
 python — no cdk8s-cli needed; jsii brings its own node runtime requirement,
@@ -16,6 +16,7 @@ import cdk8s
 
 sys.path.insert(0, str(Path(__file__).parent))
 
+from compositor_app import CompositorInstance  # noqa: E402
 from config import ENVS, _versions  # noqa: E402
 from playout_app import IMAGE, PlayoutInstance, emit_sentry  # noqa: E402
 
@@ -51,6 +52,9 @@ def main() -> None:
             PlayoutInstance(chart, platform, env=env)
             if i == 0:
                 emit_sentry(chart, env)  # once per namespace
+        for platform in env.compositor_platforms:
+            chart = cdk8s.Chart(app, f"{env.name}-compositor-{platform}")
+            CompositorInstance(chart, platform, env=env)
     app.synth()
     _stamp_release_please_markers()
 
@@ -61,9 +65,12 @@ def main() -> None:
     apps_dir = Path(__file__).parent / "dist" / "apps"
     apps_dir.mkdir(parents=True, exist_ok=True)
     for env in ENVS.values():
-        for platform in env.platforms:
-            entry = {"env": env.name, "app": f"playout-{platform}"}
-            (apps_dir / f"{env.name}-playout-{platform}.json").write_text(
+        units = [f"playout-{p}" for p in env.platforms] + [
+            f"compositor-{p}" for p in env.compositor_platforms
+        ]
+        for unit in units:
+            entry = {"env": env.name, "app": unit}
+            (apps_dir / f"{env.name}-{unit}.json").write_text(
                 json.dumps(entry, indent=2, sort_keys=True) + "\n"
             )
 

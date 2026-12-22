@@ -1,0 +1,119 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  labels:
+    app: compositor-twitch
+    app.kubernetes.io/instance: compositor-twitch
+    app.kubernetes.io/name: compositor
+    app.kubernetes.io/part-of: tripbot
+  name: compositor-twitch-config
+  namespace: stage-1
+data:
+  WIDTH: "1280"
+  HEIGHT: "720"
+  FPS: "30"
+  VIDEO_KBPS: "3000"
+  DASHCAM_RTSP_URL: rtsp://mediamtx-twitch:8554/dashcam
+  HUD_URL: http://onscreens-twitch:8080/onscreens/render/hud
+  WEBSOCKET_PASSWORD: adanalife
+  STREAM_SERVER: rtmp://live.twitch.tv/app
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  labels:
+    app: compositor-twitch
+    app.kubernetes.io/instance: compositor-twitch
+    app.kubernetes.io/name: compositor
+    app.kubernetes.io/part-of: tripbot
+  name: compositor-twitch
+  namespace: stage-1
+spec:
+  replicas: 0
+  selector:
+    matchLabels:
+      app: compositor-twitch
+  strategy:
+    type: Recreate
+  template:
+    metadata:
+      labels:
+        app: compositor-twitch
+        app.kubernetes.io/name: compositor
+        app.kubernetes.io/instance: compositor-twitch
+        app.kubernetes.io/part-of: tripbot
+      annotations:
+        adanalife.dev/config-hash: 4e56fc13dc
+    spec:
+      securityContext:
+        seccompProfile:
+          type: RuntimeDefault
+      nodeSelector:
+        kubernetes.io/arch: amd64
+      containers:
+        - name: compositor
+          image: ghcr.io/adanalife/compositor:main
+          imagePullPolicy: Always
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+                - ALL
+          envFrom:
+            - configMapRef:
+                name: compositor-twitch-config
+            - secretRef:
+                name: obs-stream-key
+                optional: true
+          volumeMounts:
+            - name: music
+              mountPath: /opt/tripbot/assets/music
+              readOnly: true
+          resources:
+            requests:
+              cpu: 200m
+              memory: 512Mi
+            limits:
+              memory: 2Gi
+          ports:
+            - name: websocket
+              containerPort: 4455
+            - name: http
+              containerPort: 8080
+          livenessProbe:
+            httpGet:
+              path: /health/ready
+              port: http
+            initialDelaySeconds: 15
+            periodSeconds: 30
+          readinessProbe:
+            httpGet:
+              path: /health/ready
+              port: http
+            periodSeconds: 10
+      volumes:
+        - name: music
+          persistentVolumeClaim:
+            claimName: obs-music-local
+            readOnly: true
+---
+apiVersion: v1
+kind: Service
+metadata:
+  labels:
+    app: compositor-twitch
+    app.kubernetes.io/instance: compositor-twitch
+    app.kubernetes.io/name: compositor
+    app.kubernetes.io/part-of: tripbot
+  name: compositor-twitch
+  namespace: stage-1
+spec:
+  selector:
+    app: compositor-twitch
+  ports:
+    - name: websocket
+      port: 4455
+      targetPort: websocket
+    - name: http
+      port: 8080
+      targetPort: http
