@@ -26,6 +26,8 @@ pub(crate) struct Clip {
     start_rt: Option<gst::ClockTime>,
     /// Spawned with an offset whose seek `finish_seek` hasn't done yet.
     seek_pending: bool,
+    /// `jump` has sent this clip the EOS that ends it.
+    ending: bool,
 }
 
 /// Everything the clip-spawning path needs to hang on to. Clip bins come and
@@ -488,6 +490,7 @@ impl Player {
             offset_ms,
             start_rt: None,
             seek_pending: offset_ms > 0,
+            ending: false,
         });
         self.pipeline.add(&decode).expect("adding clip bin");
         decode.sync_state_with_parent().expect("starting clip bin");
@@ -508,15 +511,32 @@ impl Player {
         if !bin.src_pads().is_empty() {
             return;
         }
-        let Some((pos, index, offset_ms)) = ({
+        let Some((pos, index, offset_ms, ended)) = ({
             let clips = self.clips.lock().unwrap();
-            clips
-                .iter()
-                .position(|c| &c.bin == bin)
-                .map(|pos| (pos, clips[pos].index, clips[pos].offset_ms))
+            clips.iter().position(|c| &c.bin == bin).map(|pos| {
+                let c = &clips[pos];
+                (pos, c.index, c.offset_ms, c.ending && clips.len() > 1)
+            })
         }) else {
             return;
         };
+        // A command already ended this clip in favor of the one prerolled
+        // behind it, and the EOS went to a bin nothing flows through. Cutting
+        // the dead clip is all that is left of that command.
+        if ended {
+            warn!(
+                index,
+                file = %self.basename_at(index),
+                "clip never started and was told to end; cutting to the next"
+            );
+            telemetry::CLIP_ERRORS.add(1, telemetry::attrs());
+            let dead = self.clips.lock().unwrap().remove(pos);
+            self.concat.release_request_pad(&dead.pad);
+            dead.bin.set_state(gst::State::Null).ok();
+            self.pipeline.remove(&dead.bin).ok();
+            self.promote();
+            return;
+        }
         if retry {
             gst::element_error!(
                 bin,
@@ -807,13 +827,10 @@ impl Player {
     /// the clip would play out in full. It is cut instead, like a failed clip —
     /// releasing its concat pad is what moves concat on. Main loop only.
     pub(crate) fn jump(self: &Arc<Self>) {
-        let Some((bin, pad, seek_pending)) = self
-            .clips
-            .lock()
-            .unwrap()
-            .first()
-            .map(|c| (c.bin.clone(), c.pad.clone(), c.seek_pending))
-        else {
+        let Some((bin, pad, seek_pending)) = self.clips.lock().unwrap().first_mut().map(|c| {
+            c.ending = !c.seek_pending;
+            (c.bin.clone(), c.pad.clone(), c.seek_pending)
+        }) else {
             return;
         };
         if !seek_pending {
@@ -1037,6 +1054,22 @@ mod tests {
         // A deadline for a bin already torn down moves nothing.
         p.on_clip_stalled(&dead, false);
         assert_eq!(p.queue(), [(1, 5000), (2, 0)]);
+    }
+
+    /// A dead clip on air that a command has already ended is cut, so the
+    /// commanded clip behind it plays — not spawned again in front of it.
+    #[test]
+    fn a_dead_clip_already_told_to_end_is_cut_to_the_commanded_one() {
+        let p = Player::idle(&["s1"; 4], &["s1"]);
+        p.spawn(0, 0);
+        p.spawn(1, 0);
+        let dead = bin(&p, 0);
+        p.play_index(3, 0);
+        assert_eq!(p.queue(), [(0, 0), (3, 0)]);
+
+        p.on_clip_stalled(&dead, false);
+        assert_eq!(p.queue(), [(3, 0), (0, 0)]);
+        assert_eq!(bins_and_pads(&p), (2, 2));
     }
 
     /// The second try stalling too is the clip's own failure: it goes to the
