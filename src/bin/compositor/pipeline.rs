@@ -1,0 +1,963 @@
+//! The compositing pipeline: a black base layer, the dashcam relay and the
+//! HUD page mixed into one picture, a silent base and the background-audio
+//! bed mixed into one track, and a detachable encode-and-push branch.
+//!
+//! Everything that can fail or change at runtime is a bin attached to an
+//! always-running core. The two mixers are fed by permanent live test sources
+//! and drained by permanent clock-paced fakesinks, so the core keeps time with
+//! no input and no output: a source that errors, ends or is repointed is
+//! removed and rebuilt on its own, and the stream output comes and goes
+//! without the picture stopping.
+
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
+
+use anyhow::{Context, Result, bail};
+use gst::prelude::*;
+use gstreamer as gst;
+use serde_json::{Map, Value, json};
+use tokio::sync::broadcast;
+use tracing::{debug, info, warn};
+
+/// How long a failed source or a dropped stream output waits before its next
+/// attempt.
+const RETRY: Duration = Duration::from_secs(2);
+
+/// Input names on the control socket. The bed's is the one tripbot addresses.
+pub const HUD: &str = "HUD";
+pub const BED: &str = "Background Audio";
+const DASHCAM: &str = "Dashcam";
+
+/// obs-websocket event subscription bits for the events raised here.
+pub const SUB_OUTPUTS: u32 = 1 << 6;
+pub const SUB_MEDIA_INPUTS: u32 = 1 << 8;
+pub const SUB_INPUT_VOLUME_METERS: u32 = 1 << 16;
+
+const PREVIEW_WIDTH: u32 = 640;
+
+#[derive(Clone, Debug)]
+pub struct Event {
+    pub intent: u32,
+    pub kind: &'static str,
+    pub data: Value,
+}
+
+#[derive(Clone, Debug)]
+pub struct Config {
+    pub width: u32,
+    pub height: u32,
+    pub fps: u32,
+    pub audio_kbps: u32,
+    /// Launch fragments for the three stages that differ between a software
+    /// run and one that keeps frames on the GPU.
+    pub mixer: String,
+    pub decode: String,
+    pub encode: String,
+    pub dashcam_url: String,
+    pub hud_url: String,
+    pub bed_volume: f64,
+    pub bed_settings: Map<String, Value>,
+    pub stream_server: String,
+    pub stream_key: String,
+}
+
+/// A request the control socket refuses, as an obs-websocket status code and
+/// a comment.
+pub type Refusal = (u16, String);
+
+fn refuse<T>(code: u16, comment: impl Into<String>) -> Result<T, Refusal> {
+    Err((code, comment.into()))
+}
+
+/// One runtime-replaceable source feeding a mixer.
+struct Slot {
+    name: &'static str,
+    mixer: gst::Element,
+    /// Layer order and on-canvas size, for the video slots.
+    layer: Option<(u32, i32, i32)>,
+    /// The source's timestamps start at zero (a file, an HTTP stream) rather
+    /// than following the pipeline clock, so they are shifted to "now" when
+    /// the source joins a pipeline that has been running for a while.
+    from_zero: bool,
+    desc: Option<String>,
+    live: Option<(gst::Element, gst::Pad)>,
+    retry_at: Option<Instant>,
+    media_state: &'static str,
+}
+
+impl Slot {
+    fn new(name: &'static str, mixer: &gst::Element) -> Self {
+        Slot {
+            name,
+            mixer: mixer.clone(),
+            layer: None,
+            from_zero: false,
+            desc: None,
+            live: None,
+            retry_at: None,
+            media_state: "OBS_MEDIA_STATE_NONE",
+        }
+    }
+
+    fn owns(&self, src: &gst::Object) -> bool {
+        self.live.as_ref().is_some_and(|(bin, _)| {
+            src == bin.upcast_ref::<gst::Object>() || src.has_as_ancestor(bin)
+        })
+    }
+
+    fn stop(&mut self, pipeline: &gst::Pipeline) {
+        if let Some((bin, pad)) = self.live.take() {
+            // Release first: it flushes the mixer pad, which unblocks a source
+            // thread parked in the mixer so the state change below can join it.
+            self.mixer.release_request_pad(&pad);
+            bin.set_state(gst::State::Null).ok();
+            pipeline.remove(&bin).ok();
+        }
+    }
+
+    fn start(&mut self, pipeline: &gst::Pipeline) -> Result<()> {
+        self.stop(pipeline);
+        self.retry_at = None;
+        let Some(desc) = self.desc.clone() else {
+            self.media_state = "OBS_MEDIA_STATE_NONE";
+            return Ok(());
+        };
+        self.media_state = "OBS_MEDIA_STATE_OPENING";
+        // Ghosted by hand: the parser's own ghosting would also wrap the
+        // not-yet-linked input of whatever follows a decoder, and the
+        // decoder's pads could then never link to it.
+        let parsed = gst::parse::bin_from_description(&desc, false)
+            .with_context(|| format!("building {}", self.name))?;
+        let out = parsed
+            .by_name("out")
+            .and_then(|out| out.static_pad("src"))
+            .with_context(|| format!("{} has no output pad", self.name))?;
+        // End of stream stays inside the slot: the mixer pad would otherwise
+        // go EOS for good, and the bus loop is what decides whether the
+        // source loops, ends or is replaced.
+        let owner = parsed.downgrade();
+        out.add_probe(gst::PadProbeType::EVENT_DOWNSTREAM, move |_, info| {
+            let is_eos = matches!(&info.data,
+                Some(gst::PadProbeData::Event(ev)) if ev.type_() == gst::EventType::Eos);
+            if !is_eos {
+                return gst::PadProbeReturn::Ok;
+            }
+            if let Some(bin) = owner.upgrade() {
+                let ended = gst::Structure::builder("slot-ended").build();
+                bin.post_message(gst::message::Application::builder(ended).src(&bin).build())
+                    .ok();
+            }
+            gst::PadProbeReturn::Drop
+        });
+        let src = gst::GhostPad::with_target(&out)?;
+        src.set_active(true)?;
+        parsed.add_pad(&src)?;
+        let bin: gst::Element = parsed.upcast();
+        if self.from_zero
+            && let Some(now) = pipeline.current_running_time()
+        {
+            src.set_offset(now.nseconds() as i64);
+        }
+        let pad = self
+            .mixer
+            .request_pad_simple("sink_%u")
+            .context("mixer refused a new input")?;
+        if let Some((zorder, width, height)) = self.layer {
+            pad.set_property("zorder", zorder);
+            pad.set_property("width", width);
+            pad.set_property("height", height);
+        }
+        let linked = pipeline
+            .add(&bin)
+            .map_err(anyhow::Error::from)
+            .and_then(|()| src.link(&pad).map(drop).map_err(anyhow::Error::from))
+            .and_then(|()| bin.sync_state_with_parent().map_err(anyhow::Error::from));
+        self.live = Some((bin, pad));
+        if let Err(e) = linked {
+            self.stop(pipeline);
+            return Err(e).with_context(|| format!("attaching {}", self.name));
+        }
+        Ok(())
+    }
+
+    /// Start now, or schedule another attempt when the source cannot be built.
+    fn start_or_retry(&mut self, pipeline: &gst::Pipeline) {
+        if let Err(e) = self.start(pipeline) {
+            warn!(
+                input = self.name,
+                err = format!("{e:#}"),
+                "source failed to start"
+            );
+            self.fail();
+        }
+    }
+
+    fn fail(&mut self) {
+        self.media_state = "OBS_MEDIA_STATE_ERROR";
+        self.retry_at = Some(Instant::now() + RETRY);
+    }
+}
+
+#[derive(Default)]
+struct OutputCounters {
+    /// Video frames handed to the output, and those that made it past its
+    /// leaky queue into the encoder; the difference was shed under congestion.
+    offered: AtomicU64,
+    encoded: AtomicU64,
+    bytes: AtomicU64,
+}
+
+struct Output {
+    bin: gst::Element,
+    queue: gst::Element,
+    tee_pads: Vec<(gst::Element, gst::Pad)>,
+}
+
+struct Inner {
+    dashcam: Slot,
+    hud: Slot,
+    bed: Slot,
+    hud_url: String,
+    bed_settings: Map<String, Value>,
+    stream_server: String,
+    stream_key: String,
+    /// The stream is meant to be up: set by StartStream, cleared by
+    /// StopStream. While it is set, a dropped output is retried.
+    want_stream: bool,
+    output: Option<Output>,
+    output_retry_at: Option<Instant>,
+    stream_since: Option<Instant>,
+    cpu_sample: Option<(Instant, f64)>,
+    fps_sample: Option<(Instant, u64)>,
+}
+
+pub struct Compositor {
+    pipeline: gst::Pipeline,
+    cfg: Config,
+    video_tee: gst::Element,
+    audio_tee: gst::Element,
+    preview: gst::Element,
+    pub events: broadcast::Sender<Event>,
+    frames: Arc<AtomicU64>,
+    render_skipped: Arc<AtomicU64>,
+    counters: Arc<OutputCounters>,
+    inner: Mutex<Inner>,
+}
+
+/// The file or network location a media source's settings name, as a URI.
+/// These are the ffmpeg_source keys tripbot writes.
+pub fn media_uri(settings: &Map<String, Value>) -> Option<String> {
+    let text = |key: &str| {
+        settings
+            .get(key)
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+    };
+    if settings
+        .get("is_local_file")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+    {
+        let path = text("local_file")?;
+        gst::glib::filename_to_uri(path, None).ok().map(Into::into)
+    } else {
+        text("input").map(str::to_string)
+    }
+}
+
+/// The publish URL for an ingest server and a stream key.
+pub fn stream_url(server: &str, key: &str) -> Option<String> {
+    if server.is_empty() || key.is_empty() {
+        return None;
+    }
+    Some(format!("{}/{}", server.trim_end_matches('/'), key))
+}
+
+/// A value as a quoted launch-description string. Locations arrive from
+/// config and from the control socket; unescaped, a quote in one would end
+/// the string and let the rest be parsed as pipeline elements.
+fn quoted(value: &str) -> String {
+    format!("\"{}\"", value.replace('\\', "\\\\").replace('"', "\\\""))
+}
+
+/// How many frames are absent between two consecutive output timestamps.
+fn frames_missing(prev_ns: u64, pts_ns: u64, interval_ns: u64) -> u64 {
+    let steps = (pts_ns.saturating_sub(prev_ns) + interval_ns / 2) / interval_ns.max(1);
+    steps.saturating_sub(1)
+}
+
+/// A `level` reading in dB as the linear multiplier obs-websocket reports.
+fn db_to_mul(db: f64) -> f64 {
+    if db.is_finite() {
+        10f64.powf(db / 20.0)
+    } else {
+        0.0
+    }
+}
+
+impl Compositor {
+    pub fn new(cfg: Config) -> Result<Arc<Self>> {
+        let (w, h, fps) = (cfg.width, cfg.height, cfg.fps);
+        let preview_h = PREVIEW_WIDTH * h / w;
+        // async=false on every permanent sink: none of them may gate the
+        // pipeline reaching PLAYING on data that a broken source never sends.
+        let desc = format!(
+            "videotestsrc is-live=true pattern=black \
+               ! video/x-raw,width={w},height={h},framerate={fps}/1 \
+               ! {mixer} name=vmix ! video/x-raw,width={w},height={h},framerate={fps}/1 ! tee name=vtee \
+             vtee. ! queue ! fakesink sync=true async=false \
+             vtee. ! queue leaky=downstream max-size-buffers=2 ! videorate ! video/x-raw,framerate=1/1 \
+               ! videoscale ! videoconvert ! video/x-raw,width={PREVIEW_WIDTH},height={preview_h} \
+               ! jpegenc quality=70 ! fakesink name=preview sync=false async=false enable-last-sample=true \
+             audiotestsrc is-live=true wave=silence ! audio/x-raw,rate=48000,channels=2 \
+               ! audiomixer name=amix ! audio/x-raw,rate=48000,channels=2 ! tee name=atee \
+             atee. ! queue ! fakesink sync=true async=false",
+            mixer = cfg.mixer,
+        );
+        let pipeline = gst::parse::launch(&desc)
+            .context("building the core pipeline")?
+            .downcast::<gst::Pipeline>()
+            .map_err(|_| anyhow::anyhow!("core description did not parse to a pipeline"))?;
+        let by_name = |name: &str| {
+            pipeline
+                .by_name(name)
+                .with_context(|| format!("no element {name}"))
+        };
+        let (vmix, amix) = (by_name("vmix")?, by_name("amix")?);
+        // Sources join after the mixers are running; without a floor, the
+        // first one with latency of its own (the RTSP jitterbuffer) would
+        // arrive late on every buffer until the pipeline renegotiated.
+        for mixer in [&vmix, &amix] {
+            mixer.set_property("min-upstream-latency", gst::ClockTime::from_mseconds(500));
+        }
+
+        // The mixer stamps consecutive frames one interval apart, so a wider
+        // step between two of them is exactly the frames it fell behind on
+        // and dropped.
+        let frames = Arc::new(AtomicU64::new(0));
+        let render_skipped = Arc::new(AtomicU64::new(0));
+        let (counted, skipped) = (frames.clone(), render_skipped.clone());
+        let interval_ns = 1_000_000_000 / u64::from(fps);
+        // u64::MAX until the first frame: the probe runs on the mixer's
+        // streaming thread only, the atomic is just what `Fn` allows.
+        let last_pts = AtomicU64::new(u64::MAX);
+        vmix.static_pad("src")
+            .context("mixer has no src pad")?
+            .add_probe(gst::PadProbeType::BUFFER, move |_, info| {
+                counted.fetch_add(1, Ordering::Relaxed);
+                if let Some(gst::PadProbeData::Buffer(buf)) = &info.data
+                    && let Some(pts) = buf.pts().map(gst::ClockTime::nseconds)
+                {
+                    let prev = last_pts.swap(pts, Ordering::Relaxed);
+                    if prev != u64::MAX {
+                        skipped
+                            .fetch_add(frames_missing(prev, pts, interval_ns), Ordering::Relaxed);
+                    }
+                }
+                gst::PadProbeReturn::Ok
+            });
+
+        let layer = |z| Some((z, w as i32, h as i32));
+        let mut dashcam = Slot::new(DASHCAM, &vmix);
+        dashcam.layer = layer(1);
+        if !cfg.dashcam_url.is_empty() {
+            dashcam.desc = Some(format!(
+                "rtspsrc location={} protocols=tcp latency=200 \
+                   ! rtph264depay ! h264parse ! {} ! queue name=out",
+                quoted(&cfg.dashcam_url),
+                cfg.decode
+            ));
+        }
+        let mut hud = Slot::new(HUD, &vmix);
+        hud.layer = layer(2);
+        let mut bed = Slot::new(BED, &amix);
+        bed.from_zero = true;
+
+        let mut inner = Inner {
+            dashcam,
+            hud,
+            bed,
+            hud_url: cfg.hud_url.clone(),
+            bed_settings: cfg.bed_settings.clone(),
+            stream_server: cfg.stream_server.clone(),
+            stream_key: cfg.stream_key.clone(),
+            want_stream: false,
+            output: None,
+            output_retry_at: None,
+            stream_since: None,
+            cpu_sample: None,
+            fps_sample: None,
+        };
+        inner.hud.desc = hud_desc(&inner.hud_url);
+        inner.bed.desc = bed_desc(&inner.bed_settings, cfg.bed_volume);
+
+        let (events, _) = broadcast::channel(256);
+        Ok(Arc::new(Compositor {
+            video_tee: by_name("vtee")?,
+            audio_tee: by_name("atee")?,
+            preview: by_name("preview")?,
+            pipeline,
+            cfg,
+            events,
+            frames,
+            render_skipped,
+            counters: Arc::default(),
+            inner: Mutex::new(inner),
+        }))
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Inner> {
+        self.inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn emit(&self, intent: u32, kind: &'static str, data: Value) {
+        // No subscriber is the normal case between client connections.
+        self.events.send(Event { intent, kind, data }).ok();
+    }
+
+    /// Start the core and every configured source.
+    pub fn play(&self) -> Result<()> {
+        self.pipeline
+            .set_state(gst::State::Playing)
+            .context("starting the core pipeline")?;
+        let mut inner = self.lock();
+        let Inner {
+            dashcam, hud, bed, ..
+        } = &mut *inner;
+        for slot in [dashcam, hud, bed] {
+            slot.start_or_retry(&self.pipeline);
+        }
+        Ok(())
+    }
+
+    pub fn shutdown(&self) {
+        self.pipeline.set_state(gst::State::Null).ok();
+    }
+
+    /// Drive the pipeline's bus until it fails for good: route each error to
+    /// the source or output that owns it, run the retries, and turn level
+    /// readings and end-of-media into control-socket events.
+    pub fn run(&self) -> Result<()> {
+        let bus = self.pipeline.bus().context("pipeline has no bus")?;
+        loop {
+            if let Some(msg) = bus.timed_pop(gst::ClockTime::from_mseconds(200)) {
+                self.on_message(&msg)?;
+            }
+            self.retry_due();
+        }
+    }
+
+    fn on_message(&self, msg: &gst::Message) -> Result<()> {
+        use gst::MessageView;
+        match msg.view() {
+            MessageView::Error(err) => {
+                let Some(src) = msg.src() else {
+                    bail!("pipeline error: {}", err.error())
+                };
+                let detail = format!("{} ({})", err.error(), err.debug().unwrap_or_default());
+                let mut inner = self.lock();
+                if inner
+                    .output
+                    .as_ref()
+                    .is_some_and(|o| src.has_as_ancestor(&o.bin))
+                {
+                    warn!(err = detail, "stream output failed");
+                    self.detach_output(&mut inner);
+                    if inner.want_stream {
+                        inner.output_retry_at = Some(Instant::now() + RETRY);
+                        self.stream_event(false, "OBS_WEBSOCKET_OUTPUT_RECONNECTING");
+                    }
+                    return Ok(());
+                }
+                let Inner {
+                    dashcam, hud, bed, ..
+                } = &mut *inner;
+                for slot in [dashcam, hud, bed] {
+                    if slot.owns(src) {
+                        warn!(input = slot.name, err = detail, "source failed");
+                        slot.stop(&self.pipeline);
+                        slot.fail();
+                        return Ok(());
+                    }
+                }
+                // A bin already removed keeps posting while it shuts down.
+                if !src.has_as_ancestor(&self.pipeline) {
+                    debug!(err = detail, "error from a removed source");
+                    return Ok(());
+                }
+                bail!("pipeline error from {}: {detail}", src.path_string());
+            }
+            MessageView::Eos(_) => bail!("core pipeline reached end of stream"),
+            MessageView::Latency(_) => {
+                self.pipeline.recalculate_latency().ok();
+            }
+            MessageView::Application(app)
+                if app.structure().is_some_and(|s| s.name() == "slot-ended") =>
+            {
+                let Some(src) = msg.src() else { return Ok(()) };
+                let mut inner = self.lock();
+                let looping = inner
+                    .bed_settings
+                    .get("looping")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let Inner {
+                    dashcam, hud, bed, ..
+                } = &mut *inner;
+                if bed.owns(src) {
+                    if looping {
+                        bed.start_or_retry(&self.pipeline);
+                        // A loop point is not a reopen: the source was
+                        // playing and, unless the restart failed, still is.
+                        if bed.live.is_some() {
+                            bed.media_state = "OBS_MEDIA_STATE_PLAYING";
+                        }
+                    } else {
+                        bed.stop(&self.pipeline);
+                        bed.media_state = "OBS_MEDIA_STATE_ENDED";
+                        info!(input = BED, "playback ended");
+                        self.emit(
+                            SUB_MEDIA_INPUTS,
+                            "MediaInputPlaybackEnded",
+                            json!({"inputName": BED}),
+                        );
+                    }
+                } else {
+                    // A live source that ends is a dropped connection.
+                    for slot in [dashcam, hud] {
+                        if slot.owns(src) {
+                            slot.stop(&self.pipeline);
+                            slot.fail();
+                        }
+                    }
+                }
+            }
+            MessageView::Element(el) => {
+                let Some(s) = el.structure().filter(|s| s.name() == "level") else {
+                    return Ok(());
+                };
+                let channel = |field: &str| -> Vec<f64> {
+                    s.get::<gst::glib::ValueArray>(field)
+                        .map(|a| a.iter().filter_map(|v| v.get::<f64>().ok()).collect())
+                        .unwrap_or_default()
+                };
+                let (rms, peak) = (channel("rms"), channel("peak"));
+                let levels: Vec<[f64; 3]> = rms
+                    .iter()
+                    .zip(&peak)
+                    .map(|(r, p)| [db_to_mul(*r), db_to_mul(*p), db_to_mul(*p)])
+                    .collect();
+                self.lock().bed.media_state = "OBS_MEDIA_STATE_PLAYING";
+                self.emit(
+                    SUB_INPUT_VOLUME_METERS,
+                    "InputVolumeMeters",
+                    json!({"inputs": [{"inputName": BED, "inputLevelsMul": levels}]}),
+                );
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn retry_due(&self) {
+        let now = Instant::now();
+        let mut inner = self.lock();
+        let Inner {
+            dashcam, hud, bed, ..
+        } = &mut *inner;
+        for slot in [dashcam, hud, bed] {
+            if slot.retry_at.is_some_and(|at| at <= now) {
+                slot.start_or_retry(&self.pipeline);
+            }
+        }
+        if inner.want_stream && inner.output_retry_at.is_some_and(|at| at <= now) {
+            match self.attach_output(&mut inner) {
+                Ok(()) => self.stream_event(true, "OBS_WEBSOCKET_OUTPUT_RECONNECTED"),
+                Err(e) => {
+                    warn!(err = format!("{e:#}"), "stream output failed to restart");
+                    inner.output_retry_at = Some(now + RETRY);
+                }
+            }
+        }
+    }
+
+    fn stream_event(&self, active: bool, state: &'static str) {
+        self.emit(
+            SUB_OUTPUTS,
+            "StreamStateChanged",
+            json!({"outputActive": active, "outputState": state}),
+        );
+    }
+
+    /// Build the encode-and-push branch and hang it off both tees. Raw frames
+    /// are shed at its leaky head queues when the ingest falls behind, so the
+    /// tees never block and nothing compressed is ever dropped mid-GOP.
+    fn attach_output(&self, inner: &mut Inner) -> Result<()> {
+        let url = stream_url(&inner.stream_server, &inner.stream_key)
+            .context("no stream server and key configured")?;
+        let leaky = "leaky=downstream max-size-time=2000000000 max-size-buffers=0 max-size-bytes=0";
+        let desc = format!(
+            "queue name=vq {leaky} ! {encode} ! h264parse ! flvmux name=mux streamable=true \
+               ! rtmp2sink name=rtmp sync=false \
+             queue name=aq {leaky} ! audioconvert ! avenc_aac bitrate={abr} ! aacparse ! mux.",
+            encode = self.cfg.encode,
+            abr = self.cfg.audio_kbps * 1000,
+        );
+        let bin =
+            gst::parse::bin_from_description(&desc, false).context("building the stream output")?;
+        let part = |name: &str| {
+            bin.by_name(name)
+                .with_context(|| format!("output has no {name}"))
+        };
+        let (vq, aq, rtmp) = (part("vq")?, part("aq")?, part("rtmp")?);
+        // Set as a property, never spliced into the description: the key
+        // stays out of the parser and out of any logged pipeline string.
+        rtmp.set_property("location", &url);
+
+        let counters = self.counters.clone();
+        let count = |pad: gst::Pad, f: fn(&OutputCounters, &gst::Buffer)| {
+            let c = counters.clone();
+            pad.add_probe(gst::PadProbeType::BUFFER, move |_, info| {
+                if let Some(gst::PadProbeData::Buffer(buf)) = &info.data {
+                    f(&c, buf);
+                }
+                gst::PadProbeReturn::Ok
+            });
+        };
+        let pad_of = |el: &gst::Element, name: &str| {
+            el.static_pad(name).context("element lost a static pad")
+        };
+        count(pad_of(&vq, "sink")?, |c, _| {
+            c.offered.fetch_add(1, Ordering::Relaxed);
+        });
+        count(pad_of(&vq, "src")?, |c, _| {
+            c.encoded.fetch_add(1, Ordering::Relaxed);
+        });
+        count(pad_of(&rtmp, "sink")?, |c, b| {
+            c.bytes.fetch_add(b.size() as u64, Ordering::Relaxed);
+        });
+
+        let bin: gst::Element = bin.upcast();
+        self.pipeline.add(&bin)?;
+        // Recorded before linking so a branch that fails halfway is torn down
+        // by the same path as a running one.
+        inner.output = Some(Output {
+            bin: bin.clone(),
+            queue: vq.clone(),
+            tee_pads: Vec::new(),
+        });
+        let mut link = || -> Result<()> {
+            for (tee, queue, name) in [
+                (&self.video_tee, &vq, "video"),
+                (&self.audio_tee, &aq, "audio"),
+            ] {
+                let ghost = gst::GhostPad::builder_with_target(&pad_of(queue, "sink")?)?
+                    .name(name)
+                    .build();
+                ghost.set_active(true)?;
+                bin.add_pad(&ghost)?;
+                let pad = tee
+                    .request_pad_simple("src_%u")
+                    .context("tee refused a new branch")?;
+                if let Some(out) = inner.output.as_mut() {
+                    out.tee_pads.push((tee.clone(), pad.clone()));
+                }
+                pad.link(&ghost)?;
+            }
+            bin.sync_state_with_parent()?;
+            Ok(())
+        };
+        if let Err(e) = link() {
+            self.detach_output(inner);
+            return Err(e).context("attaching the stream output");
+        }
+        inner.output_retry_at = None;
+        Ok(())
+    }
+
+    fn detach_output(&self, inner: &mut Inner) {
+        if let Some(out) = inner.output.take() {
+            for (tee, pad) in &out.tee_pads {
+                tee.release_request_pad(pad);
+            }
+            out.bin.set_state(gst::State::Null).ok();
+            self.pipeline.remove(&out.bin).ok();
+        }
+    }
+
+    pub fn start_stream(&self) -> Result<(), Refusal> {
+        let mut inner = self.lock();
+        if inner.want_stream {
+            return refuse(500, "stream output is already active");
+        }
+        self.counters.offered.store(0, Ordering::Relaxed);
+        self.counters.encoded.store(0, Ordering::Relaxed);
+        self.counters.bytes.store(0, Ordering::Relaxed);
+        if let Err(e) = self.attach_output(&mut inner) {
+            return refuse(702, format!("{e:#}"));
+        }
+        inner.want_stream = true;
+        inner.stream_since = Some(Instant::now());
+        info!("stream output started");
+        self.stream_event(true, "OBS_WEBSOCKET_OUTPUT_STARTED");
+        Ok(())
+    }
+
+    pub fn stop_stream(&self) -> Result<(), Refusal> {
+        let mut inner = self.lock();
+        if !inner.want_stream {
+            return refuse(501, "stream output is not active");
+        }
+        inner.want_stream = false;
+        inner.output_retry_at = None;
+        inner.stream_since = None;
+        self.detach_output(&mut inner);
+        info!("stream output stopped");
+        self.stream_event(false, "OBS_WEBSOCKET_OUTPUT_STOPPED");
+        Ok(())
+    }
+
+    pub fn stream_status(&self) -> Value {
+        let inner = self.lock();
+        let offered = self.counters.offered.load(Ordering::Relaxed);
+        let encoded = self.counters.encoded.load(Ordering::Relaxed);
+        // How full the output's head queue is: 0 while the ingest keeps up,
+        // 1 once frames are being shed.
+        let congestion = inner.output.as_ref().map_or(0.0, |o| {
+            let level = o.queue.property::<u64>("current-level-time") as f64;
+            let max = o.queue.property::<u64>("max-size-time") as f64;
+            if max > 0.0 {
+                (level / max).min(1.0)
+            } else {
+                0.0
+            }
+        });
+        json!({
+            "outputActive": inner.want_stream,
+            "outputReconnecting": inner.want_stream && inner.output.is_none(),
+            "outputBytes": self.counters.bytes.load(Ordering::Relaxed),
+            "outputDuration": inner.stream_since.map_or(0, |t| t.elapsed().as_millis() as u64),
+            "outputCongestion": congestion,
+            "outputSkippedFrames": offered.saturating_sub(encoded),
+            "outputTotalFrames": offered,
+        })
+    }
+
+    pub fn set_stream_service(&self, server: &str, key: &str) {
+        let mut inner = self.lock();
+        inner.stream_server = server.to_string();
+        inner.stream_key = key.to_string();
+    }
+
+    pub fn stats(&self) -> Value {
+        let now = Instant::now();
+        let total = self.frames.load(Ordering::Relaxed);
+        let mut inner = self.lock();
+        // The rate since the previous read, so it tracks the present rather
+        // than averaging over the process's whole life.
+        let fps = match inner.fps_sample.replace((now, total)) {
+            Some((then, before)) if now > then => {
+                (total - before) as f64 / (now - then).as_secs_f64()
+            }
+            _ => 0.0,
+        };
+        let (cpu, memory_mb) = process_usage(&mut inner.cpu_sample);
+        let offered = self.counters.offered.load(Ordering::Relaxed);
+        let encoded = self.counters.encoded.load(Ordering::Relaxed);
+        json!({
+            "activeFps": fps,
+            "cpuUsage": cpu,
+            "memoryUsage": memory_mb,
+            "renderSkippedFrames": self.render_skipped.load(Ordering::Relaxed),
+            "renderTotalFrames": total,
+            "outputSkippedFrames": offered.saturating_sub(encoded),
+            "outputTotalFrames": offered,
+        })
+    }
+
+    pub fn input_settings(&self, name: &str) -> Result<Value, Refusal> {
+        let inner = self.lock();
+        match name {
+            HUD => Ok(json!({"url": inner.hud_url})),
+            BED => Ok(Value::Object(inner.bed_settings.clone())),
+            _ => refuse(600, format!("no input named {name}")),
+        }
+    }
+
+    /// Repoint an input. Rebuilding the source is the whole mechanism: for the
+    /// HUD that is a fresh web process, which is what a hard refresh wants.
+    pub fn set_input_settings(
+        &self,
+        name: &str,
+        settings: &Map<String, Value>,
+        overlay: bool,
+    ) -> Result<(), Refusal> {
+        let mut inner = self.lock();
+        match name {
+            HUD => {
+                let Some(url) = settings.get("url").and_then(Value::as_str) else {
+                    return refuse(300, "HUD settings need a url");
+                };
+                inner.hud_url = url.to_string();
+                inner.hud.desc = hud_desc(url);
+                inner.hud.start_or_retry(&self.pipeline);
+            }
+            BED => {
+                if !overlay {
+                    inner.bed_settings.clear();
+                }
+                inner.bed_settings.extend(settings.clone());
+                inner.bed.desc = bed_desc(&inner.bed_settings, self.cfg.bed_volume);
+                inner.bed.start_or_retry(&self.pipeline);
+            }
+            _ => return refuse(600, format!("no input named {name}")),
+        }
+        Ok(())
+    }
+
+    pub fn media_state(&self, name: &str) -> Result<&'static str, Refusal> {
+        match name {
+            BED => Ok(self.lock().bed.media_state),
+            _ => refuse(600, format!("no media input named {name}")),
+        }
+    }
+
+    /// The newest preview still, as JPEG bytes. None until the first frame.
+    pub fn preview_jpeg(&self) -> Option<Vec<u8>> {
+        let sample = self
+            .preview
+            .property::<Option<gst::Sample>>("last-sample")?;
+        let map = sample.buffer()?.map_readable().ok()?;
+        Some(map.as_slice().to_vec())
+    }
+}
+
+/// about:blank is how callers hard-refresh a browser source (blank, then the
+/// real URL), so it maps to no source at all rather than a page load.
+fn hud_desc(url: &str) -> Option<String> {
+    if url.is_empty() || url == "about:blank" {
+        return None;
+    }
+    // shortcut: BGRA pins WebKit's software output path, one CPU copy per HUD
+    // frame; negotiate GL memory here when the mixer is a GL or VA one.
+    Some(format!(
+        "wpevideosrc location={} draw-background=false ! video/x-raw,format=BGRA ! queue name=out",
+        quoted(url)
+    ))
+}
+
+fn bed_desc(settings: &Map<String, Value>, volume: f64) -> Option<String> {
+    let uri = media_uri(settings)?;
+    // The meter sits after the fader, so it reads what the stream carries.
+    Some(format!(
+        "uridecodebin3 uri={} ! audioconvert ! audioresample ! volume volume={volume} \
+           ! level interval=50000000 post-messages=true ! queue name=out",
+        quoted(&uri)
+    ))
+}
+
+/// This process's CPU use since the last call, as a percentage of one core,
+/// and its resident memory in MB. Zero where /proc is not available.
+fn process_usage(last: &mut Option<(Instant, f64)>) -> (f64, f64) {
+    let field = |path: &str, skip_past: &str, nth: usize| -> Option<f64> {
+        let text = std::fs::read_to_string(path).ok()?;
+        let rest = text
+            .rsplit_once(skip_past)
+            .map_or(text.as_str(), |(_, rest)| rest);
+        rest.split_whitespace().nth(nth)?.parse().ok()
+    };
+    // /proc/self/stat after the ")" closing the command name: utime and stime
+    // are the 12th and 13th fields, in clock ticks (100 per second on Linux).
+    let ticks = field("/proc/self/stat", ")", 11).zip(field("/proc/self/stat", ")", 12));
+    let rss_pages = field("/proc/self/statm", "\0", 1).unwrap_or(0.0);
+    let now = Instant::now();
+    let cpu_seconds = ticks.map_or(0.0, |(user, system)| (user + system) / 100.0);
+    let cpu = match last.replace((now, cpu_seconds)) {
+        Some((then, before)) if now > then => {
+            100.0 * (cpu_seconds - before) / (now - then).as_secs_f64()
+        }
+        _ => 0.0,
+    };
+    (cpu, rss_pages * 4096.0 / 1_048_576.0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn settings(v: Value) -> Map<String, Value> {
+        v.as_object().unwrap().clone()
+    }
+
+    #[test]
+    fn media_uri_follows_the_local_file_switch() {
+        let radio = settings(
+            json!({"is_local_file": false, "input": "http://radio/stream", "local_file": "/m/a.flac"}),
+        );
+        assert_eq!(media_uri(&radio).as_deref(), Some("http://radio/stream"));
+        let local = settings(
+            json!({"is_local_file": true, "input": "http://radio/stream", "local_file": "/m/a b#1.flac"}),
+        );
+        assert_eq!(
+            media_uri(&local).as_deref(),
+            Some("file:///m/a%20b%231.flac")
+        );
+        assert_eq!(media_uri(&settings(json!({"is_local_file": true}))), None);
+        assert_eq!(media_uri(&settings(json!({}))), None);
+    }
+
+    #[test]
+    fn stream_url_joins_server_and_key_and_needs_both() {
+        assert_eq!(
+            stream_url("rtmp://h/app/", "k").as_deref(),
+            Some("rtmp://h/app/k")
+        );
+        assert_eq!(
+            stream_url("rtmp://h/app", "k").as_deref(),
+            Some("rtmp://h/app/k")
+        );
+        assert_eq!(stream_url("", "k"), None);
+        assert_eq!(stream_url("rtmp://h/app", ""), None);
+    }
+
+    #[test]
+    fn blanking_the_hud_removes_the_source() {
+        assert_eq!(hud_desc("about:blank"), None);
+        assert_eq!(hud_desc(""), None);
+        assert!(
+            hud_desc("http://onscreens/hud")
+                .unwrap()
+                .contains("http://onscreens/hud")
+        );
+    }
+
+    #[test]
+    fn quoting_keeps_a_location_one_string() {
+        assert_eq!(quoted("http://a/b"), "\"http://a/b\"");
+        assert_eq!(
+            quoted("a\" ! fakesink name=\"x"),
+            "\"a\\\" ! fakesink name=\\\"x\""
+        );
+        assert_eq!(quoted("a\\b"), "\"a\\\\b\"");
+    }
+
+    #[test]
+    fn a_wide_timestamp_step_counts_the_frames_between() {
+        let i = 33_333_333;
+        assert_eq!(frames_missing(0, i, i), 0);
+        assert_eq!(frames_missing(0, i + 1_000, i), 0, "jitter is not a skip");
+        assert_eq!(frames_missing(0, 2 * i, i), 1);
+        assert_eq!(frames_missing(0, 5 * i, i), 4);
+        assert_eq!(frames_missing(i, 0, i), 0, "a step backwards is not a skip");
+    }
+
+    #[test]
+    fn level_decibels_become_linear_multipliers() {
+        assert!((db_to_mul(0.0) - 1.0).abs() < 1e-9);
+        assert!((db_to_mul(-20.0) - 0.1).abs() < 1e-9);
+        assert_eq!(db_to_mul(f64::NEG_INFINITY), 0.0);
+    }
+}
