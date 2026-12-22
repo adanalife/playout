@@ -2,6 +2,14 @@
 
 <!-- towncrier release notes start -->
 
+## [v1.5.7] — 2026-12-22
+
+### Fixed
+
+- A watchdog or fatal pipeline error now ends the process within 20 seconds even when the teardown hangs; a clip read that never returned left the pod running, not ready, and never restarted. ([#275](https://github.com/adanalife/playout/pull/275))
+- A seek offset too large for a clock time no longer panics the player when the clip's duration is unknown; the position is clamped to a day, as the frame grab's is. ([#276](https://github.com/adanalife/playout/pull/276))
+- A second end-of-stream for a clip that is already torn down is ignored, instead of queueing a third clip and restamping the playhead of the one on air. ([#277](https://github.com/adanalife/playout/pull/277))
+
 ## [v1.5.6] — 2026-12-19
 
 ### Changed
