@@ -368,10 +368,25 @@ fn wait_for<T>(what: &str, timeout: Duration, mut probe: impl FnMut() -> Option<
     panic!("timed out after {timeout:?} waiting for {what}");
 }
 
+/// A boot that never turns ready fails with what the process says about
+/// itself: the readiness body and the pipeline graph, which names the element
+/// that never left its state.
 fn wait_ready(port: u16) {
-    wait_for("readiness", Duration::from_secs(30), || {
-        matches!(http_get(port, "/health/ready"), Some((200, _))).then_some(())
-    });
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !matches!(http_get(port, "/health/ready"), Some((200, _))) {
+        if Instant::now() >= deadline {
+            let text = |path| match http_get(port, path) {
+                Some((status, body)) => format!("{status} {}", String::from_utf8_lossy(&body)),
+                None => "no answer".to_string(),
+            };
+            panic!(
+                "timed out after 30s waiting for readiness\n/health/ready: {}\n/debug/pipeline: {}",
+                text("/health/ready"),
+                text("/debug/pipeline")
+            );
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
 }
 
 fn wait_current(port: u16, what: &str, pred: impl Fn(&str) -> bool) -> String {
