@@ -548,8 +548,18 @@ impl Player {
     /// already switched to the prerolled clip. Tear the finished bin down,
     /// stamp the promoted clip active, and preroll its sequential successor.
     fn on_clip_eos(self: &Arc<Self>, decode: &gst::Element, pad: &gst::Pad) {
+        {
+            let mut clips = self.clips.lock().unwrap();
+            let live = clips.len();
+            clips.retain(|c| &c.bin != decode);
+            // A bin already torn down — a second EOS, or one racing a cut —
+            // has no boundary to mark: promoting again would queue a third
+            // clip and restamp the one on air.
+            if clips.len() == live {
+                return;
+            }
+        }
         self.recoveries.store(0, Ordering::SeqCst);
-        self.clips.lock().unwrap().retain(|c| &c.bin != decode);
         decode.set_state(gst::State::Null).ok();
         self.pipeline.remove(decode).ok();
         self.concat.release_request_pad(pad);
@@ -891,6 +901,25 @@ mod tests {
         };
         p.finish_seek(decode, pad, Default::default(), i64::MAX);
         assert!(!p.clips.lock().unwrap()[0].seek_pending);
+    }
+
+    /// One boundary per clip: a second EOS for a bin that is already gone
+    /// leaves the queue at active + prerolled-next.
+    #[test]
+    fn a_second_eos_for_the_same_clip_promotes_nothing() {
+        let p = Player::idle(&["s1"; 3], &["s1"]);
+        p.spawn(1, 0);
+        p.spawn(2, 0);
+        let (finished, pad) = {
+            let clips = p.clips.lock().unwrap();
+            (clips[0].bin.clone(), clips[0].pad.clone())
+        };
+        p.on_clip_eos(&finished, &pad);
+        assert_eq!(p.queue(), [(2, 0), (0, 0)]);
+
+        p.on_clip_eos(&finished, &pad);
+        assert_eq!(p.queue(), [(2, 0), (0, 0)]);
+        assert_eq!(bins_and_pads(&p), (2, 2));
     }
 
     /// A clip past its seek ends the ordinary way: the redirect swaps the
