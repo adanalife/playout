@@ -265,7 +265,7 @@ fn should_seek_to(offset_ms: i64, duration_ms: Option<i64>) -> bool {
 
 impl Player {
     fn uri_at(&self, index: usize) -> String {
-        format!("file://{}", self.files[index].display())
+        crate::frame::file_uri(&self.files[index])
     }
 
     fn basename_at(&self, index: usize) -> String {

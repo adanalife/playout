@@ -22,6 +22,16 @@ pub(crate) const BUDGET: std::time::Duration = std::time::Duration::from_secs(10
 // ponytail: fixed width; a `w=` query parameter if a page ever wants more.
 pub(crate) const WIDTH: u32 = 640;
 
+/// The `file://` URI for an absolute `path`, with the characters a URI gives
+/// meaning to (`#`, `?`, `%`, a space) escaped so they stay part of the name.
+pub(crate) fn file_uri(path: &Path) -> String {
+    match gst::glib::filename_to_uri(path, None) {
+        Ok(uri) => uri.into(),
+        // Only a relative path is refused, and that names no file either way.
+        Err(_) => format!("file://{}", path.display()),
+    }
+}
+
 /// The frame nearest to `at_ms` into `path`, JPEG-encoded. Seeks snap to the
 /// keyframe before the moment: the clips are closed-GOP at a keyframe every
 /// couple of seconds, which is as exact as a preview needs, and decoding from
@@ -29,7 +39,7 @@ pub(crate) const WIDTH: u32 = 640;
 /// the stream.
 pub(crate) fn grab(path: &Path, at_ms: u64) -> Result<Vec<u8>> {
     let playbin = gst::ElementFactory::make("playbin")
-        .property("uri", format!("file://{}", path.display()))
+        .property("uri", file_uri(path))
         .build()
         .context("playbin")?;
     // Video only: the audio track is never decoded, and nothing is rendered —
@@ -169,7 +179,23 @@ mod tests {
         assert!(grab(&clip, 60_000).is_ok());
         // An absurd `at` is the same past-the-end seek, not a panic.
         assert!(grab(&clip, u64::MAX).is_ok());
+        // A name full of URI syntax is still just a file name.
+        let odd = dir.join("take #2 50%?.MP4");
+        std::fs::copy(&clip, &odd).unwrap();
+        assert!(grab(&odd, 0).is_ok());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_file_uri_escapes_what_a_uri_would_parse() {
+        assert_eq!(
+            file_uri(Path::new("/corpus/take #2 50%?.MP4")),
+            "file:///corpus/take%20%232%2050%25%3F.MP4"
+        );
+        assert_eq!(
+            file_uri(Path::new("/corpus/s2/2018_0514_224801_013.MP4")),
+            "file:///corpus/s2/2018_0514_224801_013.MP4"
+        );
     }
 
     #[test]
