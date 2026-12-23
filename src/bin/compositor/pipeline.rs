@@ -1100,42 +1100,21 @@ mod tests {
                 }
             }
         };
+        // The frame watchdog reads the same idle core: its count has to climb
+        // with no source and no output, or the process would be restarted.
+        while comp.frames() < 3 {
+            assert!(
+                Instant::now() < deadline,
+                "an idle mixer produced no frames"
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
         comp.shutdown();
         assert_eq!(reading.intent, SUB_INPUT_VOLUME_METERS);
         assert_eq!(
             reading.data,
             json!({"inputs": [{"inputName": BED, "inputLevelsMul": [[0.0, 0.0, 0.0], [0.0, 0.0, 0.0]]}]})
         );
-    }
-
-    /// The count the frame watchdog reads: it has to climb on a core with no
-    /// source and no output, or an idle compositor would be restarted.
-    #[test]
-    fn the_frame_count_climbs_with_no_source_and_no_output() {
-        gst::init().unwrap();
-        let comp = Compositor::new(Config {
-            width: 160,
-            height: 90,
-            fps: 5,
-            audio_kbps: 64,
-            mixer: "compositor".into(),
-            decode: String::new(),
-            encode: String::new(),
-            dashcam_url: String::new(),
-            hud_url: String::new(),
-            bed_volume: 1.0,
-            bed_settings: Map::new(),
-            stream_server: String::new(),
-            stream_key: String::new(),
-        })
-        .unwrap();
-        comp.play().unwrap();
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while comp.frames() < 3 {
-            assert!(Instant::now() < deadline, "the mixer produced no frames");
-            std::thread::sleep(Duration::from_millis(50));
-        }
-        comp.shutdown();
     }
 
     #[test]
