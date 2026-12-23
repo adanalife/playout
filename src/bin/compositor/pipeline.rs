@@ -837,7 +837,10 @@ impl Compositor {
             "outputDuration": inner.stream_since.map_or(0, |t| t.elapsed().as_millis() as u64),
             "outputCongestion": congestion,
             "outputSkippedFrames": offered.saturating_sub(encoded),
-            "outputTotalFrames": offered,
+            // What reached the encoder, as OBS counts a stream's frames: a
+            // wedged encoder or ingest holds it still, which is what a
+            // watcher of this number is looking for.
+            "outputTotalFrames": encoded,
         })
     }
 
