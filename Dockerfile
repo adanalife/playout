@@ -49,6 +49,22 @@ RUN sed -i 's/Components: main/Components: main non-free non-free-firmware/' \
     libva2 \
     && rm -rf /var/lib/apt/lists/*
 
+# The car-hum drone, rendered by the obs repo's own script so the two images
+# carry the same set under the same names. Those names are a contract with
+# tripbot, which addresses each file by absolute path: a voicing it offers, or
+# the audio watchdog's fallback, that is missing here plays as silence.
+FROM ghcr.io/adanalife/mirror/debian:trixie-slim AS carhum
+
+# hadolint ignore=DL3008
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ffmpeg \
+    python3-numpy \
+    python3-scipy \
+    && rm -rf /var/lib/apt/lists/*
+
+ADD https://github.com/adanalife/obs.git#v2.24.0 /obs
+RUN bash /obs/carhum/render-variants.sh /out
+
 # The compositor image (`--target compositor`): the shared GStreamer base plus
 # the WebKit source that renders the HUD page. A stage of its own so WebKit
 # and Mesa stay out of the playout image.
@@ -68,6 +84,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 
 COPY --from=build /src/target/release/compositor /usr/local/bin/compositor
+COPY --from=carhum /out /opt/tripbot/assets/carhum
 
 RUN gst-inspect-1.0 --exists wpevideosrc \
     && gst-inspect-1.0 --exists compositor \
@@ -85,6 +102,10 @@ ENV LIBGL_ALWAYS_SOFTWARE=true
 # does not grant, and the web process aborts without it. The only page loaded
 # is the fleet's own onscreens server.
 ENV WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS=1
+
+# The bed a pod boots on, so the program has sound before any client picks
+# one.
+ENV BED_FILE=/opt/tripbot/assets/carhum/car-hum-idle.flac
 
 ENTRYPOINT ["compositor"]
 

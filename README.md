@@ -115,7 +115,7 @@ Configuration is environment variables:
 | `VIDEO_KBPS` `AUDIO_KBPS` | `6000` `160` | |
 | `DASHCAM_RTSP_URL` | unset | the playout relay; unset leaves the base black |
 | `HUD_URL` | unset | the HUD page; needs the `wpevideosrc` element (Linux only) |
-| `BED_FILE` / `BED_URL` | unset | the bed at boot: a looping local file, or a network stream |
+| `BED_FILE` / `BED_URL` | unset (the image sets `BED_FILE` to the idle car hum) | the bed at boot: a looping local file, or a network stream |
 | `BED_VOLUME` | `0.2` | the bed's fader |
 | `STREAM_SERVER` `STREAM_KEY` | unset | the ingest, e.g. `rtmp://host/app` plus a key |
 | `STREAM_AUTOSTART` | `true` | start the stream at boot when a server and key are set |
@@ -124,7 +124,10 @@ Configuration is environment variables:
 | `COMPOSITOR_MIXER` `COMPOSITOR_DECODE` `COMPOSITOR_ENCODE` | software elements | launch fragments for the three stages a GPU deployment replaces |
 
 `docker build --target compositor .` builds its image; the default target is
-still playout.
+still playout. The image carries the car-hum drone at
+`/opt/tripbot/assets/carhum/`, rendered at build time by the obs repo's
+`carhum/render-variants.sh` (pinned to an obs release in the `carhum` stage),
+under the file names tripbot's bed and audio watchdog send.
 
 `dev-image.yml` publishes that target as `ghcr.io/adanalife/compositor:main`,
 and `cdk8s/compositor_app.py` deploys it as `compositor-<platform>` for the
