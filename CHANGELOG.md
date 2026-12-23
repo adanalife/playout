@@ -2,6 +2,24 @@
 
 <!-- towncrier release notes start -->
 
+## [v1.6.0] — 2026-12-23
+
+### Added
+
+- A `compositor` binary that mixes the dashcam relay, the HUD page and the background-audio bed into one program and pushes it to an RTMP ingest, controlled over the obs-websocket protocol. ([#285](https://github.com/adanalife/playout/pull/285))
+- Stage gets a parked `compositor-twitch` deployment, built from a new `ghcr.io/adanalife/compositor:main` image: the dashcam relay, the HUD page and the music share wired the way stage OBS has them, on OBS's WebSocket port. ([#286](https://github.com/adanalife/playout/pull/286))
+
+### Fixed
+
+- A clip whose decoder never starts is spawned again instead of freezing the stream when its turn comes. ([#279](https://github.com/adanalife/playout/pull/279))
+- The resume stream is declared within a second of NATS coming back, instead of up to a minute later. ([#280](https://github.com/adanalife/playout/pull/280))
+- A clip whose name contains a space, #, ? or % opens instead of failing as a malformed URI. ([#281](https://github.com/adanalife/playout/pull/281))
+- A dead clip that a command has already ended is cut, so the clip the command asked for plays instead of being discarded. ([#284](https://github.com/adanalife/playout/pull/284))
+
+### CI / Tooling
+
+- A behavior test whose playout never turns ready fails with the readiness body and the pipeline graph. ([#282](https://github.com/adanalife/playout/pull/282))
+
 ## [v1.5.7] — 2026-12-22
 
 ### Fixed
