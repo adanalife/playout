@@ -134,6 +134,10 @@ impl Slot {
         // Release first: it flushes the mixer pad, which unblocks a source
         // thread parked in the mixer so the state change below can join it.
         self.mixer.release_request_pad(pad);
+        // Locked before it stops: the pipeline re-applies its own state to
+        // every child when a sink finishes starting, and would set this one
+        // playing again between the two calls below.
+        bin.set_locked_state(true);
         bin.set_state(gst::State::Null).ok();
         pipeline.remove(bin).ok();
     }
@@ -745,6 +749,10 @@ impl Compositor {
             tee_pads: Vec::new(),
         });
         let mut link = || -> Result<()> {
+            // Start the branch, then feed it: a tee pad linked to a queue that
+            // has not started returns FLUSHING for whatever the tee pushes
+            // next, and a mixer handed that pauses for good with no bus error.
+            bin.sync_state_with_parent()?;
             for (tee, queue, name) in [
                 (&self.video_tee, &vq, "video"),
                 (&self.audio_tee, &aq, "audio"),
@@ -762,7 +770,6 @@ impl Compositor {
                 }
                 pad.link(&ghost)?;
             }
-            bin.sync_state_with_parent()?;
             Ok(())
         };
         if let Err(e) = link() {
@@ -778,6 +785,8 @@ impl Compositor {
             for (tee, pad) in &out.tee_pads {
                 tee.release_request_pad(pad);
             }
+            // Locked for the same reason as a slot's source.
+            out.bin.set_locked_state(true);
             out.bin.set_state(gst::State::Null).ok();
             self.pipeline.remove(&out.bin).ok();
         }
@@ -1101,6 +1110,70 @@ mod tests {
             reading.data,
             json!({"inputs": [{"inputName": BED, "inputLevelsMul": [[0.0, 0.0, 0.0], [0.0, 0.0, 0.0]]}]})
         );
+    }
+
+    /// Starting the stream must not stop the mix it attaches to. A tee pad
+    /// linked to a branch that has not started is flushing, a buffer pushed
+    /// there comes back FLUSHING, and a mixer handed that pauses for good
+    /// without a bus error.
+    #[test]
+    fn starting_the_stream_leaves_both_mixers_running() {
+        gst::init().unwrap();
+        // An ingest that accepts and never answers: the output sits in its
+        // handshake instead of erroring out.
+        let ingest = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let compositor = Compositor::new(Config {
+            width: 320,
+            height: 180,
+            fps: 30,
+            audio_kbps: 64,
+            mixer: "compositor".into(),
+            decode: String::new(),
+            encode: "videoconvert ! x264enc speed-preset=ultrafast tune=zerolatency".into(),
+            dashcam_url: String::new(),
+            hud_url: String::new(),
+            bed_volume: 1.0,
+            bed_settings: Map::new(),
+            stream_server: format!("rtmp://{}/live", ingest.local_addr().unwrap()),
+            stream_key: "key".into(),
+        })
+        .unwrap();
+        let counts = [&compositor.video_tee, &compositor.audio_tee].map(|tee| {
+            let count = Arc::new(AtomicU64::new(0));
+            let c = count.clone();
+            tee.static_pad("sink")
+                .unwrap()
+                .add_probe(gst::PadProbeType::BUFFER, move |_, _| {
+                    c.fetch_add(1, Ordering::Relaxed);
+                    gst::PadProbeReturn::Ok
+                });
+            count
+        });
+        let both_pass = |seen: [u64; 2]| {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                if (0..2).all(|i| counts[i].load(Ordering::Relaxed) > seen[i]) {
+                    return true;
+                }
+                if Instant::now() > deadline {
+                    return false;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        let running = compositor.clone();
+        std::thread::spawn(move || running.run());
+        compositor.play().unwrap();
+        assert!(both_pass([0, 0]), "the mixers never started");
+
+        for attach in 0..40 {
+            assert!(compositor.start_stream().is_ok());
+            // Buffers already in flight settle, then both counts have to move.
+            std::thread::sleep(Duration::from_millis(50));
+            let seen = [0, 1].map(|i| counts[i].load(Ordering::Relaxed));
+            assert!(both_pass(seen), "start {attach} stopped a mixer");
+            assert!(compositor.stop_stream().is_ok());
+        }
     }
 
     #[test]
