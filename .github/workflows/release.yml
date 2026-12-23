@@ -1,6 +1,6 @@
-# Tag-triggered release of the playout image, via the shared release-image
-# workflow (adanalife/infra). Public package — this repo is public, so cluster
-# pulls need no imagePullSecret.
+# Tag-triggered release of the playout and compositor images, via the shared
+# release-image workflow (adanalife/infra). Public packages — this repo is
+# public, so cluster pulls need no imagePullSecret.
 name: release
 on:
   push:
@@ -30,4 +30,17 @@ jobs:
       build-args: SHA=${{ github.sha }}
     secrets:
       DISCORD_WEBHOOK: ${{ secrets.DISCORD_WEBHOOK }}
+      DISCORD_WEBHOOK_ALERTS: ${{ secrets.DISCORD_WEBHOOK_ALERTS }}
+
+  # The Dockerfile's `compositor` stage, as an image of its own under the same
+  # version. No DISCORD_WEBHOOK: the playout call announces the release, and
+  # this one only reports a failure.
+  compositor:
+    uses: adanalife/infra/.github/workflows/release-image.yml@main
+    with:
+      image: compositor
+      target: compositor
+      tag: ${{ inputs.tag }}
+      build-args: SHA=${{ github.sha }}
+    secrets:
       DISCORD_WEBHOOK_ALERTS: ${{ secrets.DISCORD_WEBHOOK_ALERTS }}

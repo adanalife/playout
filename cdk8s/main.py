@@ -16,9 +16,11 @@ import cdk8s
 
 sys.path.insert(0, str(Path(__file__).parent))
 
+import compositor_app  # noqa: E402
+import playout_app  # noqa: E402
 from compositor_app import CompositorInstance  # noqa: E402
 from config import ENVS, _versions  # noqa: E402
-from playout_app import IMAGE, PlayoutInstance, emit_sentry  # noqa: E402
+from playout_app import PlayoutInstance, emit_sentry  # noqa: E402
 
 # release-please bumps the pin in versions.yaml on each release; it also has
 # to bump the same tag in the committed dist/ that Argo applies, via a generic
@@ -30,18 +32,18 @@ _RP_MARKER = "x-release-please-version"
 
 def _stamp_release_please_markers() -> None:
     dist = Path(__file__).parent / "dist"
+    images = {"playout": playout_app.IMAGE, "compositor": compositor_app.IMAGE}
     for env_name, pins in _versions().items():
-        tag = pins.get("playout")
-        if not tag:
-            continue
-        for path in dist.glob(f"{env_name}-playout-*.k8s.yaml"):
-            text = path.read_text()
-            # Every rendering of the pin needs the marker: the container's
-            # `image:` line and the PreSync image gate's crane arg. A pin
-            # release-please can't find goes stale and fails the synth gate.
-            for pinned_line in (f"image: {IMAGE}:{tag}", f"- {IMAGE}:{tag}"):
-                text = text.replace(pinned_line, f"{pinned_line} # {_RP_MARKER}")
-            path.write_text(text)
+        for component, tag in pins.items():
+            image = images[component]
+            for path in dist.glob(f"{env_name}-{component}-*.k8s.yaml"):
+                text = path.read_text()
+                # Every rendering of the pin needs the marker: the container's
+                # `image:` line and the PreSync image gate's crane arg. A pin
+                # release-please can't find goes stale and fails the synth gate.
+                for pinned_line in (f"image: {image}:{tag}", f"- {image}:{tag}"):
+                    text = text.replace(pinned_line, f"{pinned_line} # {_RP_MARKER}")
+                path.write_text(text)
 
 
 def main() -> None:
