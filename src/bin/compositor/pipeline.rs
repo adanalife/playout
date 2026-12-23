@@ -525,6 +525,11 @@ impl Compositor {
         Ok(())
     }
 
+    /// Frames the mixer has produced since the process started.
+    pub fn frames(&self) -> u64 {
+        self.frames.load(Ordering::Relaxed)
+    }
+
     pub fn shutdown(&self) {
         self.pipeline.set_state(gst::State::Null).ok();
     }
@@ -872,7 +877,7 @@ impl Compositor {
 
     pub fn stats(&self) -> Value {
         let now = Instant::now();
-        let total = self.frames.load(Ordering::Relaxed);
+        let total = self.frames();
         let mut inner = self.lock();
         // The rate since the previous read, so it tracks the present rather
         // than averaging over the process's whole life.
@@ -1118,6 +1123,15 @@ mod tests {
                 }
             }
         };
+        // The frame watchdog reads the same idle core: its count has to climb
+        // with no source and no output, or the process would be restarted.
+        while comp.frames() < 3 {
+            assert!(
+                Instant::now() < deadline,
+                "an idle mixer produced no frames"
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
         comp.shutdown();
         assert_eq!(reading.intent, SUB_INPUT_VOLUME_METERS);
         assert_eq!(
