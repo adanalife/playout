@@ -284,7 +284,24 @@ fn start_playout_with(
     platform: &str,
     encoder: &str,
 ) -> Playout {
-    let http = free_port();
+    start_playout_on(
+        free_port(),
+        video_dir,
+        nats_port,
+        mtx_port,
+        platform,
+        encoder,
+    )
+}
+
+fn start_playout_on(
+    http: u16,
+    video_dir: &Path,
+    nats_port: Option<u16>,
+    mtx_port: u16,
+    platform: &str,
+    encoder: &str,
+) -> Playout {
     let rtsp_url = format!("rtsp://127.0.0.1:{mtx_port}/dashcam");
     let nats_url = nats_port.map_or(String::new(), |p| format!("nats://127.0.0.1:{p}"));
     let child = Command::new(env!("CARGO_BIN_EXE_playout"))
@@ -1149,6 +1166,23 @@ async fn sigterm_exits_clean() {
         p.proc.0.try_wait().unwrap()
     });
     assert!(status.success(), "SIGTERM exit was {status:?}");
+}
+
+/// A taken HTTP port ends the process: a playout that kept playing with no
+/// server would answer no probe and sit until the kubelet gave up on it.
+#[tokio::test]
+async fn a_taken_http_port_exits_nonzero() {
+    serial_or_skip!();
+    let (_nats, nport) = start_nats();
+    let (_mtx, mport) = start_mediamtx();
+    let taken = TcpListener::bind(("0.0.0.0", 0)).unwrap();
+    let port = taken.local_addr().unwrap().port();
+    let mut p = start_playout_on(port, corpus(), Some(nport), mport, "youtube", "x264enc");
+
+    let status = wait_for("exit on a taken port", Duration::from_secs(10), || {
+        p.proc.0.try_wait().unwrap()
+    });
+    assert_eq!(status.code(), Some(1), "exit was {status:?}");
 }
 
 /// A command that lands while a seeked clip is still waiting on its seek — it

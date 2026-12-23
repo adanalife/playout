@@ -13,7 +13,7 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 use tower::ServiceExt;
 use tower_http::services::ServeFile;
-use tracing::warn;
+use tracing::{error, warn};
 
 #[derive(Deserialize)]
 struct FrameQuery {
@@ -250,8 +250,16 @@ pub async fn run(player: SharedPlayer) {
         .with_state(player);
 
     let addr = SocketAddr::from(([0, 0, 0, 0], port));
-    let listener = tokio::net::TcpListener::bind(addr).await.unwrap();
-    axum::serve(listener, app).await.unwrap();
+    // A panic here would end only this task, leaving a process that plays on
+    // with no probe or control surface able to reach it.
+    let served = match tokio::net::TcpListener::bind(addr).await {
+        Ok(listener) => axum::serve(listener, app).await,
+        Err(err) => Err(err),
+    };
+    if let Err(err) = served {
+        error!(%addr, %err, "HTTP server failed; exiting");
+        std::process::exit(1);
+    }
 }
 
 #[cfg(test)]
