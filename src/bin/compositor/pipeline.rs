@@ -23,6 +23,8 @@ use tracing::{debug, info, warn};
 /// How long a failed source or a dropped stream output waits before its next
 /// attempt.
 const RETRY: Duration = Duration::from_secs(2);
+/// How long the bed may go unmetered before a zero reading is sent for it.
+const METER_GAP: Duration = Duration::from_millis(500);
 
 /// Input names on the control socket. The bed's is the one tripbot addresses.
 pub const HUD: &str = "HUD";
@@ -230,6 +232,8 @@ struct Inner {
     stream_since: Option<Instant>,
     cpu_sample: Option<(Instant, f64)>,
     fps_sample: Option<(Instant, u64)>,
+    /// When the bed's level was last reported, measured or zero.
+    metered_at: Instant,
 }
 
 pub struct Compositor {
@@ -388,6 +392,7 @@ impl Compositor {
             stream_since: None,
             cpu_sample: None,
             fps_sample: None,
+            metered_at: Instant::now(),
         };
         inner.hud.desc = hud_desc(&inner.hud_url);
         inner.bed.desc = bed_desc(&inner.bed_settings, cfg.bed_volume);
@@ -550,12 +555,12 @@ impl Compositor {
                     .zip(&peak)
                     .map(|(r, p)| [db_to_mul(*r), db_to_mul(*p), db_to_mul(*p)])
                     .collect();
-                self.lock().bed.media_state = "OBS_MEDIA_STATE_PLAYING";
-                self.emit(
-                    SUB_INPUT_VOLUME_METERS,
-                    "InputVolumeMeters",
-                    json!({"inputs": [{"inputName": BED, "inputLevelsMul": levels}]}),
-                );
+                {
+                    let mut inner = self.lock();
+                    inner.bed.media_state = "OBS_MEDIA_STATE_PLAYING";
+                    inner.metered_at = Instant::now();
+                }
+                self.meter(&levels);
             }
             _ => {}
         }
@@ -573,6 +578,14 @@ impl Compositor {
                 slot.start_or_retry(&self.pipeline);
             }
         }
+        // The level element only reports while the bed delivers audio. OBS
+        // meters a silent input at zero, and a client watching for dead air
+        // treats a missing meter as unknown rather than silent, so a bed that
+        // is absent, stalled or stuck opening is metered at zero here.
+        if now.duration_since(inner.metered_at) >= METER_GAP {
+            inner.metered_at = now;
+            self.meter(&[[0.0; 3]; 2]);
+        }
         if inner.want_stream && inner.output_retry_at.is_some_and(|at| at <= now) {
             match self.attach_output(&mut inner) {
                 Ok(()) => self.stream_event(true, "OBS_WEBSOCKET_OUTPUT_RECONNECTED"),
@@ -582,6 +595,14 @@ impl Compositor {
                 }
             }
         }
+    }
+
+    fn meter(&self, levels: &[[f64; 3]]) {
+        self.emit(
+            SUB_INPUT_VOLUME_METERS,
+            "InputVolumeMeters",
+            json!({"inputs": [{"inputName": BED, "inputLevelsMul": levels}]}),
+        );
     }
 
     fn stream_event(&self, active: bool, state: &'static str) {
@@ -952,6 +973,47 @@ mod tests {
         assert_eq!(frames_missing(0, 2 * i, i), 1);
         assert_eq!(frames_missing(0, 5 * i, i), 4);
         assert_eq!(frames_missing(i, 0, i), 0, "a step backwards is not a skip");
+    }
+
+    #[test]
+    fn a_bed_with_no_audio_is_metered_at_zero() {
+        gst::init().unwrap();
+        let comp = Compositor::new(Config {
+            width: 160,
+            height: 90,
+            fps: 5,
+            audio_kbps: 64,
+            mixer: "compositor".into(),
+            decode: String::new(),
+            encode: String::new(),
+            dashcam_url: String::new(),
+            hud_url: String::new(),
+            bed_volume: 1.0,
+            bed_settings: Map::new(),
+            stream_server: String::new(),
+            stream_key: String::new(),
+        })
+        .unwrap();
+        let mut events = comp.events.subscribe();
+        comp.play().unwrap();
+        let bus = comp.clone();
+        std::thread::spawn(move || bus.run());
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let reading = loop {
+            match events.try_recv() {
+                Ok(ev) if ev.kind == "InputVolumeMeters" => break ev,
+                _ => {
+                    assert!(Instant::now() < deadline, "no meter event for a silent bed");
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+            }
+        };
+        comp.shutdown();
+        assert_eq!(reading.intent, SUB_INPUT_VOLUME_METERS);
+        assert_eq!(
+            reading.data,
+            json!({"inputs": [{"inputName": BED, "inputLevelsMul": [[0.0, 0.0, 0.0], [0.0, 0.0, 0.0]]}]})
+        );
     }
 
     #[test]
