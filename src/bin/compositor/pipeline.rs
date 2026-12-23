@@ -134,6 +134,10 @@ impl Slot {
         // Release first: it flushes the mixer pad, which unblocks a source
         // thread parked in the mixer so the state change below can join it.
         self.mixer.release_request_pad(pad);
+        // Locked before it stops: the pipeline re-applies its own state to
+        // every child when a sink finishes starting, and would set this one
+        // playing again between the two calls below.
+        bin.set_locked_state(true);
         bin.set_state(gst::State::Null).ok();
         pipeline.remove(bin).ok();
     }
@@ -781,6 +785,8 @@ impl Compositor {
             for (tee, pad) in &out.tee_pads {
                 tee.release_request_pad(pad);
             }
+            // Locked for the same reason as a slot's source.
+            out.bin.set_locked_state(true);
             out.bin.set_state(gst::State::Null).ok();
             self.pipeline.remove(&out.bin).ok();
         }
