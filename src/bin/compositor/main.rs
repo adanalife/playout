@@ -84,13 +84,51 @@ async fn listen(port: u16, app: axum::Router) -> Result<()> {
     axum::serve(listener, app).await.context("serving")
 }
 
-#[tokio::main]
-async fn main() -> Result<()> {
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
+/// Whether a deploy env reports to Sentry: prod only, as playout does. Stage
+/// runs parked platforms and absent upstreams, so its errors describe the
+/// environment rather than a defect.
+fn sends_to_sentry(deploy_env: &str) -> bool {
+    deploy_env == "prod-1"
+}
+
+fn main() -> Result<()> {
+    // Shares playout's Sentry project (SENTRY_DSN from the environment; unset
+    // leaves the client disabled); the release name tells the two binaries
+    // apart. Init precedes the tokio runtime so the transport thread outlives
+    // every worker, and the guard lives to the end of main so it flushes.
+    let deploy_env = env_or("DEPLOYMENT_ENVIRONMENT", "development");
+    let _sentry = sends_to_sentry(&deploy_env).then(|| {
+        sentry::init(
+            sentry::ClientOptions::new()
+                .release(format!("compositor@{VERSION}"))
+                .environment(deploy_env),
         )
+    });
+    let platform = env_or("STREAM_PLATFORM", "unknown");
+    sentry::configure_scope(|scope| scope.set_tag("platform", &platform));
+    run()
+}
+
+#[tokio::main]
+async fn run() -> Result<()> {
+    use sentry_tracing::{BreadcrumbLayer, ErrorLayer};
+    use tracing::Level;
+    use tracing_subscriber::Layer;
+    use tracing_subscriber::filter::{LevelFilter, filter_fn};
+    use tracing_subscriber::layer::SubscriberExt;
+    use tracing_subscriber::util::SubscriberInitExt;
+    tracing_subscriber::registry()
+        .with(
+            tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()),
+        )
+        .with(tracing_subscriber::fmt::layer())
+        // ERROR events become Sentry events; WARN/INFO attach as breadcrumbs.
+        // The breadcrumb layer goes first so a breadcrumb lands on the event
+        // it precedes.
+        .with(BreadcrumbLayer::new().with_filter(filter_fn(|metadata| {
+            matches!(*metadata.level(), Level::WARN | Level::INFO)
+        })))
+        .with(ErrorLayer::new().with_filter(LevelFilter::ERROR))
         .init();
     gst::init().context("initializing GStreamer")?;
 
@@ -134,7 +172,11 @@ async fn main() -> Result<()> {
     if let Err(e) = &outcome {
         error!(err = format!("{e:#}"), "compositor exiting");
         // The bus loop is still parked on a blocking thread; leave now
-        // rather than wait for the runtime to join it.
+        // rather than wait for the runtime to join it. `exit` runs no
+        // destructors, so the error above is sent here or not at all.
+        if let Some(client) = sentry::Hub::current().client() {
+            client.flush(Some(std::time::Duration::from_secs(2)));
+        }
         std::process::exit(1);
     }
     info!("compositor stopped");
@@ -144,6 +186,13 @@ async fn main() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_prod_reports_to_sentry() {
+        assert!(sends_to_sentry("prod-1"));
+        assert!(!sends_to_sentry("stage-1"));
+        assert!(!sends_to_sentry("development"));
+    }
 
     #[test]
     fn a_boot_file_loops_and_a_boot_url_streams() {

@@ -122,6 +122,7 @@ Configuration is environment variables:
 | `WEBSOCKET_PASSWORD` | unset | unset turns authentication off |
 | `WEBSOCKET_PORT` `HTTP_PORT` | `4455` `8080` | the control socket; `/health/ready` and `/version` |
 | `COMPOSITOR_MIXER` `COMPOSITOR_DECODE` `COMPOSITOR_ENCODE` | software elements | launch fragments for the three stages a GPU deployment replaces |
+| `SENTRY_DSN` `DEPLOYMENT_ENVIRONMENT` `STREAM_PLATFORM` | unset `development` `unknown` | errors and panics go to Sentry when the environment is `prod-1`, tagged with the platform |
 
 `docker build --target compositor .` builds its image; the default target is
 still playout. The image carries the car-hum drone at
