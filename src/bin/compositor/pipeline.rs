@@ -24,6 +24,13 @@ use tracing::{debug, info, warn};
 /// attempt.
 const RETRY: Duration = Duration::from_secs(2);
 
+/// How long past its last buffer's running time an ended source keeps its
+/// mixer pad.
+// shortcut: a fixed wait well past the mixers' latency rather than asking the
+// pad whether it has drained (`AggregatorPad::is_eos`, in gstreamer-base);
+// raise it if `min-upstream-latency` ever comes near it.
+const DRAIN: gst::ClockTime = gst::ClockTime::from_seconds(2);
+
 /// Input names on the control socket. The bed's is the one tripbot addresses.
 pub const HUD: &str = "HUD";
 pub const BED: &str = "Background Audio";
@@ -82,6 +89,13 @@ struct Slot {
     from_zero: bool,
     desc: Option<String>,
     live: Option<(gst::Element, gst::Pad)>,
+    /// Sources that ended while the mixer still held their last buffers, each
+    /// with the running time its pad is released at.
+    draining: Vec<(gst::Element, gst::Pad, gst::ClockTime)>,
+    /// The running time the last ended source's sound stops at. A start
+    /// before then joins there, so one pass or track follows the other with
+    /// neither a hole nor an overlap.
+    tail_end: Option<gst::ClockTime>,
     retry_at: Option<Instant>,
     media_state: &'static str,
 }
@@ -95,6 +109,8 @@ impl Slot {
             from_zero: false,
             desc: None,
             live: None,
+            draining: Vec::new(),
+            tail_end: None,
             retry_at: None,
             media_state: "OBS_MEDIA_STATE_NONE",
         }
@@ -108,11 +124,41 @@ impl Slot {
 
     fn stop(&mut self, pipeline: &gst::Pipeline) {
         if let Some((bin, pad)) = self.live.take() {
-            // Release first: it flushes the mixer pad, which unblocks a source
-            // thread parked in the mixer so the state change below can join it.
-            self.mixer.release_request_pad(&pad);
-            bin.set_state(gst::State::Null).ok();
-            pipeline.remove(&bin).ok();
+            self.remove(pipeline, &bin, &pad);
+        }
+    }
+
+    fn remove(&self, pipeline: &gst::Pipeline, bin: &gst::Element, pad: &gst::Pad) {
+        // Release first: it flushes the mixer pad, which unblocks a source
+        // thread parked in the mixer so the state change below can join it.
+        self.mixer.release_request_pad(pad);
+        bin.set_state(gst::State::Null).ok();
+        pipeline.remove(bin).ok();
+    }
+
+    /// Set aside a source that reached its end, `end` into its own running
+    /// time. Its last buffers are still queued in the mixer, and releasing
+    /// the pad now would drop them, so the pad stays until they have played.
+    fn retire(&mut self, end: gst::ClockTime) {
+        if let Some((bin, pad)) = self.live.take() {
+            let offset = bin.src_pads().first().map_or(0, |src| src.offset());
+            let end = end + gst::ClockTime::from_nseconds(offset.max(0) as u64);
+            self.tail_end = Some(end);
+            self.draining.push((bin, pad, end + DRAIN));
+        }
+    }
+
+    /// Release the retired sources whose tails have played out.
+    fn reap(&mut self, pipeline: &gst::Pipeline) {
+        let Some(now) = pipeline.current_running_time() else {
+            return;
+        };
+        for (bin, pad, _) in self
+            .draining
+            .extract_if(.., |(_, _, at)| *at <= now)
+            .collect::<Vec<_>>()
+        {
+            self.remove(pipeline, &bin, &pad);
         }
     }
 
@@ -133,22 +179,46 @@ impl Slot {
             .by_name("out")
             .and_then(|out| out.static_pad("src"))
             .with_context(|| format!("{} has no output pad", self.name))?;
-        // End of stream stays inside the slot: the mixer pad would otherwise
-        // go EOS for good, and the bus loop is what decides whether the
-        // source loops, ends or is replaced.
+        // The bus loop decides whether a source that ends loops, ends or is
+        // replaced, so end of stream is reported there along with the running
+        // time the last buffer ended at. A source that starts from zero is a
+        // file with an end worth hearing: its end of stream goes on to the
+        // mixer pad, which plays out what it holds and is then retired. A
+        // live source's is dropped — its pad is released at once.
         let owner = parsed.downgrade();
-        out.add_probe(gst::PadProbeType::EVENT_DOWNSTREAM, move |_, info| {
-            let is_eos = matches!(&info.data,
-                Some(gst::PadProbeData::Event(ev)) if ev.type_() == gst::EventType::Eos);
-            if !is_eos {
-                return gst::PadProbeReturn::Ok;
+        let (drains, end) = (self.from_zero, AtomicU64::new(0));
+        let probed = gst::PadProbeType::BUFFER | gst::PadProbeType::EVENT_DOWNSTREAM;
+        out.add_probe(probed, move |pad, info| {
+            match &info.data {
+                Some(gst::PadProbeData::Buffer(buf)) => {
+                    let segment = pad.sticky_event::<gst::event::Segment>(0);
+                    let start = segment
+                        .as_ref()
+                        .and_then(|s| s.segment().downcast_ref::<gst::ClockTime>())
+                        .zip(buf.pts())
+                        .and_then(|(s, pts)| s.to_running_time(pts));
+                    if let Some(start) = start {
+                        let stop = start + buf.duration().unwrap_or(gst::ClockTime::ZERO);
+                        end.store(stop.nseconds(), Ordering::Relaxed);
+                    }
+                }
+                Some(gst::PadProbeData::Event(ev)) if ev.type_() == gst::EventType::Eos => {
+                    if let Some(bin) = owner.upgrade() {
+                        let ended = gst::Structure::builder("slot-ended")
+                            .field("end", end.load(Ordering::Relaxed))
+                            .build();
+                        bin.post_message(
+                            gst::message::Application::builder(ended).src(&bin).build(),
+                        )
+                        .ok();
+                    }
+                    if !drains {
+                        return gst::PadProbeReturn::Drop;
+                    }
+                }
+                _ => {}
             }
-            if let Some(bin) = owner.upgrade() {
-                let ended = gst::Structure::builder("slot-ended").build();
-                bin.post_message(gst::message::Application::builder(ended).src(&bin).build())
-                    .ok();
-            }
-            gst::PadProbeReturn::Drop
+            gst::PadProbeReturn::Ok
         });
         let src = gst::GhostPad::with_target(&out)?;
         src.set_active(true)?;
@@ -157,7 +227,8 @@ impl Slot {
         if self.from_zero
             && let Some(now) = pipeline.current_running_time()
         {
-            src.set_offset(now.nseconds() as i64);
+            let at = self.tail_end.take().map_or(now, |end| end.max(now));
+            src.set_offset(at.nseconds() as i64);
         }
         let pad = self
             .mixer
@@ -498,6 +569,8 @@ impl Compositor {
                 if app.structure().is_some_and(|s| s.name() == "slot-ended") =>
             {
                 let Some(src) = msg.src() else { return Ok(()) };
+                let end = app.structure().and_then(|s| s.get::<u64>("end").ok());
+                let end = gst::ClockTime::from_nseconds(end.unwrap_or(0));
                 let mut inner = self.lock();
                 let looping = inner
                     .bed_settings
@@ -508,6 +581,7 @@ impl Compositor {
                     dashcam, hud, bed, ..
                 } = &mut *inner;
                 if bed.owns(src) {
+                    bed.retire(end);
                     if looping {
                         bed.start_or_retry(&self.pipeline);
                         // A loop point is not a reopen: the source was
@@ -516,7 +590,6 @@ impl Compositor {
                             bed.media_state = "OBS_MEDIA_STATE_PLAYING";
                         }
                     } else {
-                        bed.stop(&self.pipeline);
                         bed.media_state = "OBS_MEDIA_STATE_ENDED";
                         info!(input = BED, "playback ended");
                         self.emit(
@@ -569,6 +642,7 @@ impl Compositor {
             dashcam, hud, bed, ..
         } = &mut *inner;
         for slot in [dashcam, hud, bed] {
+            slot.reap(&self.pipeline);
             if slot.retry_at.is_some_and(|at| at <= now) {
                 slot.start_or_retry(&self.pipeline);
             }
@@ -892,6 +966,19 @@ mod tests {
         v.as_object().unwrap().clone()
     }
 
+    /// Bytes in one frame (a sample for every channel) of raw audio caps.
+    fn frame_bytes(caps: &gst::Caps) -> Option<usize> {
+        let s = caps.structure(0)?;
+        let bits: usize = s
+            .get::<&str>("format")
+            .ok()?
+            .trim_start_matches(char::is_alphabetic)
+            .get(..2)?
+            .parse()
+            .ok()?;
+        Some(bits / 8 * s.get::<i32>("channels").ok()? as usize)
+    }
+
     #[test]
     fn media_uri_follows_the_local_file_switch() {
         let radio = settings(
@@ -959,5 +1046,118 @@ mod tests {
         assert!((db_to_mul(0.0) - 1.0).abs() < 1e-9);
         assert!((db_to_mul(-20.0) - 0.1).abs() < 1e-9);
         assert_eq!(db_to_mul(f64::NEG_INFINITY), 0.0);
+    }
+
+    /// A one-second bed whose first half is a square wave and second half is
+    /// silence, looped and heard at the tee: every pass has to come out as
+    /// half a second of sound, then half a second of none. A pass cut short
+    /// at the loop point loses its silent tail first.
+    #[test]
+    fn a_looping_bed_plays_every_pass_whole() {
+        gst::init().unwrap();
+        let tone = std::env::temp_dir().join(format!("bed-loop-{}.wav", std::process::id()));
+        // 48 kHz stereo 16-bit PCM behind the canonical 44-byte header.
+        let (rate, frames) = (48_000u32, 48_000u32);
+        let mut wav = Vec::new();
+        wav.extend_from_slice(b"RIFF");
+        wav.extend_from_slice(&(36 + frames * 4).to_le_bytes());
+        wav.extend_from_slice(b"WAVEfmt ");
+        for field in [16, 1 | 2 << 16, rate, rate * 4, 4 | 16 << 16] {
+            wav.extend_from_slice(&field.to_le_bytes());
+        }
+        wav.extend_from_slice(b"data");
+        wav.extend_from_slice(&(frames * 4).to_le_bytes());
+        for frame in 0..frames {
+            let sample: i16 = match (frame < frames / 2, frame / 48 % 2) {
+                (false, _) => 0,
+                (true, 0) => 8_000,
+                (true, _) => -8_000,
+            };
+            wav.extend_from_slice(&sample.to_le_bytes());
+            wav.extend_from_slice(&sample.to_le_bytes());
+        }
+        std::fs::write(&tone, wav).unwrap();
+
+        let compositor = Compositor::new(Config {
+            width: 320,
+            height: 180,
+            fps: 10,
+            audio_kbps: 64,
+            mixer: "compositor".into(),
+            decode: String::new(),
+            encode: String::new(),
+            dashcam_url: String::new(),
+            hud_url: String::new(),
+            bed_volume: 1.0,
+            bed_settings: settings(json!({
+                "is_local_file": true, "local_file": tone.to_str().unwrap(), "looping": true
+            })),
+            stream_server: String::new(),
+            stream_key: String::new(),
+        })
+        .unwrap();
+        // One entry per 10 ms of the mix (48 kHz stereo): did it carry sound.
+        let windows = Arc::new(Mutex::new(Vec::new()));
+        let (heard, pending) = (windows.clone(), Mutex::new(Vec::new()));
+        compositor.audio_tee.static_pad("sink").unwrap().add_probe(
+            gst::PadProbeType::BUFFER,
+            move |pad, info| {
+                let Some(gst::PadProbeData::Buffer(buf)) = &info.data else {
+                    return gst::PadProbeReturn::Ok;
+                };
+                let bytes_per_window = pad
+                    .current_caps()
+                    .and_then(|c| frame_bytes(&c))
+                    .unwrap_or(4)
+                    * 480;
+                let mut pending = pending.lock().unwrap();
+                pending.extend_from_slice(&buf.map_readable().unwrap());
+                let mut heard = heard.lock().unwrap();
+                while pending.len() >= bytes_per_window {
+                    heard.push(pending.drain(..bytes_per_window).any(|b| b != 0));
+                }
+                gst::PadProbeReturn::Ok
+            },
+        );
+        let running = compositor.clone();
+        std::thread::spawn(move || running.run());
+        compositor.play().unwrap();
+        // Four passes from the first sound.
+        let deadline = Instant::now() + Duration::from_secs(30);
+        let heard = loop {
+            std::thread::sleep(Duration::from_millis(200));
+            let windows = windows.lock().unwrap();
+            let first = windows.iter().position(|w| *w);
+            if let Some(span) = first.and_then(|first| windows.get(first..first + 400)) {
+                break span.to_vec();
+            }
+            assert!(
+                Instant::now() < deadline,
+                "four seconds of bed never arrived"
+            );
+        };
+        compositor.shutdown();
+        std::fs::remove_file(&tone).ok();
+
+        // Run lengths, in 10 ms windows.
+        let mut runs: Vec<(bool, usize)> = Vec::new();
+        for sound in heard {
+            match runs.last_mut() {
+                Some((last, n)) if *last == sound => *n += 1,
+                _ => runs.push((sound, 1)),
+            }
+        }
+        // Sound does not start on a window's edge, so a run reads a window
+        // long or short and the span can end one window into a ninth.
+        assert!(
+            matches!(runs.len(), 8 | 9),
+            "four passes are eight runs: {runs:?}"
+        );
+        for (sound, n) in &runs[..7] {
+            assert!(
+                (49..=51).contains(n),
+                "a half-second run lasted {n}0 ms (sound: {sound}): {runs:?}"
+            );
+        }
     }
 }
