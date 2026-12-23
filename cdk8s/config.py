@@ -82,6 +82,9 @@ class EnvConfig:
     # reaches the playlist. Stage only: prod's stream path never mounts the NAS.
     parked_claim: str = ""
     priority_class: str = ""  # prod-stream on prod; "" elsewhere
+    # Platforms that also get a compositor instance (the program mix that
+    # pushes to the platform's ingest), born parked beside the platform's OBS.
+    compositor_platforms: tuple[str, ...] = ()
 
     def tag_for(self, component: str) -> str:
         """Pinned release tag from versions.yaml when present, else the floating tag."""
@@ -134,5 +137,6 @@ ENVS: dict[str, EnvConfig] = {
         cpu_request="200m",
         encoder="passthrough",
         parked_claim="dashcam-parked",
+        compositor_platforms=("twitch",),
     ),
 }

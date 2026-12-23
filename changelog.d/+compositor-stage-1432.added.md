@@ -1,0 +1,1 @@
+Stage gets a parked `compositor-twitch` deployment, built from a new `ghcr.io/adanalife/compositor:main` image: the dashcam relay, the HUD page and the music share wired the way stage OBS has them, on OBS's WebSocket port.

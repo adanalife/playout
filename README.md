@@ -126,6 +126,12 @@ Configuration is environment variables:
 `docker build --target compositor .` builds its image; the default target is
 still playout.
 
+`dev-image.yml` publishes that target as `ghcr.io/adanalife/compositor:main`,
+and `cdk8s/compositor_app.py` deploys it as `compositor-<platform>` for the
+platforms an env lists in `compositor_platforms`, parked at zero replicas
+beside the platform's OBS. The Service answers on OBS's WebSocket port, so a
+client moves over by pointing its OBS address at `compositor-<platform>`.
+
 ## Local development
 
 ```sh
