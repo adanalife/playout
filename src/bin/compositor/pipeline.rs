@@ -781,10 +781,6 @@ impl Compositor {
             for (tee, pad) in &out.tee_pads {
                 tee.release_request_pad(pad);
             }
-            // Locked first: a pipeline finishing its own state change sets
-            // every child to PLAYING, and a branch restarted between the two
-            // calls below is freed while it is still connecting.
-            out.bin.set_locked_state(true);
             out.bin.set_state(gst::State::Null).ok();
             self.pipeline.remove(&out.bin).ok();
         }
