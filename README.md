@@ -91,7 +91,7 @@ fakesinks, so the core keeps time with no input and no output. The dashcam,
 the HUD, the bed and the stream output are each a bin attached to that core: a
 source that errors, ends or is repointed is rebuilt on its own (every 2s until
 it holds), and the output starts, stops and reconnects without the picture
-stopping.
+stopping. If the video mixer itself produces no frame for 90–120s, the process exits for a restart (the frame watchdog playout runs, over the mixer's frame count).
 
 It is controlled over the **obs-websocket v5 protocol** (JSON and MessagePack
 encodings, password auth), so a client that drives OBS drives it unchanged.
@@ -112,6 +112,7 @@ Configuration is environment variables:
 | Variable | Default | |
 |---|---|---|
 | `WIDTH` `HEIGHT` `FPS` | `1920` `1080` `60` | the program canvas |
+| `VERTICAL` | `false` | `true` turns the scene a quarter turn clockwise for a portrait platform: the program goes out `HEIGHT` wide and `WIDTH` tall |
 | `VIDEO_KBPS` `AUDIO_KBPS` | `6000` `160` | |
 | `DASHCAM_RTSP_URL` | unset | the playout relay; unset leaves the base black |
 | `HUD_URL` | unset | the HUD page; needs the `wpevideosrc` element (Linux only) |
@@ -122,6 +123,7 @@ Configuration is environment variables:
 | `WEBSOCKET_PASSWORD` | unset | unset turns authentication off |
 | `WEBSOCKET_PORT` `HTTP_PORT` | `4455` `8080` | the control socket; `/health/ready` and `/version` |
 | `COMPOSITOR_MIXER` `COMPOSITOR_DECODE` `COMPOSITOR_ENCODE` | software elements | launch fragments for the three stages a GPU deployment replaces |
+| `SENTRY_DSN` `DEPLOYMENT_ENVIRONMENT` `STREAM_PLATFORM` | unset `development` `unknown` | errors and panics go to Sentry when the environment is `prod-1`, tagged with the platform |
 
 `docker build --target compositor .` builds its image; the default target is
 still playout. The image carries the car-hum drone at

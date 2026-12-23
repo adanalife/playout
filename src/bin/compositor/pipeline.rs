@@ -9,7 +9,7 @@
 //! removed and rebuilt on its own, and the stream output comes and goes
 //! without the picture stopping.
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -54,8 +54,11 @@ pub struct Event {
 
 #[derive(Clone, Debug)]
 pub struct Config {
+    /// The scene's size. A vertical program is this scene turned a quarter
+    /// turn clockwise, so it goes out `height` wide and `width` tall.
     pub width: u32,
     pub height: u32,
+    pub vertical: bool,
     pub fps: u32,
     pub audio_kbps: u32,
     /// Launch fragments for the three stages that differ between a software
@@ -99,6 +102,8 @@ struct Slot {
     /// neither a hole nor an overlap.
     tail_end: Option<gst::ClockTime>,
     retry_at: Option<Instant>,
+    /// Failures in a row; the source's first buffer clears it.
+    fails: Arc<AtomicU32>,
     media_state: &'static str,
 }
 
@@ -114,6 +119,7 @@ impl Slot {
             draining: Vec::new(),
             tail_end: None,
             retry_at: None,
+            fails: Arc::default(),
             media_state: "OBS_MEDIA_STATE_NONE",
         }
     }
@@ -134,6 +140,10 @@ impl Slot {
         // Release first: it flushes the mixer pad, which unblocks a source
         // thread parked in the mixer so the state change below can join it.
         self.mixer.release_request_pad(pad);
+        // Locked before it stops: the pipeline re-applies its own state to
+        // every child when a sink finishes starting, and would set this one
+        // playing again between the two calls below.
+        bin.set_locked_state(true);
         bin.set_state(gst::State::Null).ok();
         pipeline.remove(bin).ok();
     }
@@ -190,9 +200,14 @@ impl Slot {
         let owner = parsed.downgrade();
         let (drains, end) = (self.from_zero, AtomicU64::new(0));
         let probed = gst::PadProbeType::BUFFER | gst::PadProbeType::EVENT_DOWNSTREAM;
+        let (name, fails) = (self.name, self.fails.clone());
         out.add_probe(probed, move |pad, info| {
             match &info.data {
                 Some(gst::PadProbeData::Buffer(buf)) => {
+                    let streak = fails.swap(0, Ordering::Relaxed);
+                    if streak > 0 {
+                        info!(input = name, streak, "source recovered");
+                    }
                     let segment = pad.sticky_event::<gst::event::Segment>(0);
                     let start = segment
                         .as_ref()
@@ -257,16 +272,20 @@ impl Slot {
     /// Start now, or schedule another attempt when the source cannot be built.
     fn start_or_retry(&mut self, pipeline: &gst::Pipeline) {
         if let Err(e) = self.start(pipeline) {
-            warn!(
-                input = self.name,
-                err = format!("{e:#}"),
-                "source failed to start"
-            );
-            self.fail();
+            self.fail(&format!("{e:#}"));
         }
     }
 
-    fn fail(&mut self) {
+    /// Record a failure and schedule the next attempt. A source that stays
+    /// down is retried every `RETRY` but warned about only on failures 1, 2,
+    /// 4, 8, … of the streak, so a day of outage is a dozen lines, not 43,000.
+    fn fail(&mut self, err: &str) {
+        let streak = self.fails.fetch_add(1, Ordering::Relaxed) + 1;
+        if streak.is_power_of_two() {
+            warn!(input = self.name, err, streak, "source failed");
+        } else {
+            debug!(input = self.name, err, streak, "source failed");
+        }
         self.media_state = "OBS_MEDIA_STATE_ERROR";
         self.retry_at = Some(Instant::now() + RETRY);
     }
@@ -374,13 +393,20 @@ fn db_to_mul(db: f64) -> f64 {
 impl Compositor {
     pub fn new(cfg: Config) -> Result<Arc<Self>> {
         let (w, h, fps) = (cfg.width, cfg.height, cfg.fps);
-        let preview_h = PREVIEW_WIDTH * h / w;
+        // shortcut: videoflip turns frames on the CPU; a VA mixer wants
+        // `vapostproc video-direction=90r` here instead.
+        let (turn, out_w, out_h) = if cfg.vertical {
+            ("! videoflip method=clockwise ", h, w)
+        } else {
+            ("", w, h)
+        };
+        let preview_h = PREVIEW_WIDTH * out_h / out_w;
         // async=false on every permanent sink: none of them may gate the
         // pipeline reaching PLAYING on data that a broken source never sends.
         let desc = format!(
             "videotestsrc is-live=true pattern=black \
                ! video/x-raw,width={w},height={h},framerate={fps}/1 \
-               ! {mixer} name=vmix ! video/x-raw,width={w},height={h},framerate={fps}/1 ! tee name=vtee \
+               ! {mixer} name=vmix ! video/x-raw,width={w},height={h},framerate={fps}/1 {turn}! tee name=vtee \
              vtee. ! queue ! fakesink sync=true async=false \
              vtee. ! queue leaky=downstream max-size-buffers=2 ! videorate ! video/x-raw,framerate=1/1 \
                ! videoscale ! videoconvert ! video/x-raw,width={PREVIEW_WIDTH},height={preview_h} \
@@ -509,6 +535,11 @@ impl Compositor {
         Ok(())
     }
 
+    /// Frames the mixer has produced since the process started.
+    pub fn frames(&self) -> u64 {
+        self.frames.load(Ordering::Relaxed)
+    }
+
     pub fn shutdown(&self) {
         self.pipeline.set_state(gst::State::Null).ok();
     }
@@ -553,9 +584,8 @@ impl Compositor {
                 } = &mut *inner;
                 for slot in [dashcam, hud, bed] {
                     if slot.owns(src) {
-                        warn!(input = slot.name, err = detail, "source failed");
                         slot.stop(&self.pipeline);
-                        slot.fail();
+                        slot.fail(&detail);
                         return Ok(());
                     }
                 }
@@ -608,7 +638,7 @@ impl Compositor {
                     for slot in [dashcam, hud] {
                         if slot.owns(src) {
                             slot.stop(&self.pipeline);
-                            slot.fail();
+                            slot.fail("stream ended");
                         }
                     }
                 }
@@ -745,6 +775,10 @@ impl Compositor {
             tee_pads: Vec::new(),
         });
         let mut link = || -> Result<()> {
+            // Start the branch, then feed it: a tee pad linked to a queue that
+            // has not started returns FLUSHING for whatever the tee pushes
+            // next, and a mixer handed that pauses for good with no bus error.
+            bin.sync_state_with_parent()?;
             for (tee, queue, name) in [
                 (&self.video_tee, &vq, "video"),
                 (&self.audio_tee, &aq, "audio"),
@@ -762,7 +796,6 @@ impl Compositor {
                 }
                 pad.link(&ghost)?;
             }
-            bin.sync_state_with_parent()?;
             Ok(())
         };
         if let Err(e) = link() {
@@ -778,6 +811,8 @@ impl Compositor {
             for (tee, pad) in &out.tee_pads {
                 tee.release_request_pad(pad);
             }
+            // Locked for the same reason as a slot's source.
+            out.bin.set_locked_state(true);
             out.bin.set_state(gst::State::Null).ok();
             self.pipeline.remove(&out.bin).ok();
         }
@@ -837,7 +872,10 @@ impl Compositor {
             "outputDuration": inner.stream_since.map_or(0, |t| t.elapsed().as_millis() as u64),
             "outputCongestion": congestion,
             "outputSkippedFrames": offered.saturating_sub(encoded),
-            "outputTotalFrames": offered,
+            // What reached the encoder, as OBS counts a stream's frames: a
+            // wedged encoder or ingest holds it still, which is what a
+            // watcher of this number is looking for.
+            "outputTotalFrames": encoded,
         })
     }
 
@@ -849,7 +887,7 @@ impl Compositor {
 
     pub fn stats(&self) -> Value {
         let now = Instant::now();
-        let total = self.frames.load(Ordering::Relaxed);
+        let total = self.frames();
         let mut inner = self.lock();
         // The rate since the previous read, so it tracks the present rather
         // than averaging over the process's whole life.
@@ -1068,6 +1106,7 @@ mod tests {
         let comp = Compositor::new(Config {
             width: 160,
             height: 90,
+            vertical: false,
             fps: 5,
             audio_kbps: 64,
             mixer: "compositor".into(),
@@ -1095,11 +1134,125 @@ mod tests {
                 }
             }
         };
+        // The frame watchdog reads the same idle core: its count has to climb
+        // with no source and no output, or the process would be restarted.
+        while comp.frames() < 3 {
+            assert!(
+                Instant::now() < deadline,
+                "an idle mixer produced no frames"
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
         comp.shutdown();
         assert_eq!(reading.intent, SUB_INPUT_VOLUME_METERS);
         assert_eq!(
             reading.data,
             json!({"inputs": [{"inputName": BED, "inputLevelsMul": [[0.0, 0.0, 0.0], [0.0, 0.0, 0.0]]}]})
+        );
+    }
+
+    /// Starting the stream must not stop the mix it attaches to. A tee pad
+    /// linked to a branch that has not started is flushing, a buffer pushed
+    /// there comes back FLUSHING, and a mixer handed that pauses for good
+    /// without a bus error.
+    #[test]
+    fn starting_the_stream_leaves_both_mixers_running() {
+        gst::init().unwrap();
+        // An ingest that accepts and never answers: the output sits in its
+        // handshake instead of erroring out.
+        let ingest = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let compositor = Compositor::new(Config {
+            width: 320,
+            height: 180,
+            fps: 30,
+            audio_kbps: 64,
+            mixer: "compositor".into(),
+            decode: String::new(),
+            encode: "videoconvert ! x264enc speed-preset=ultrafast tune=zerolatency".into(),
+            dashcam_url: String::new(),
+            hud_url: String::new(),
+            bed_volume: 1.0,
+            bed_settings: Map::new(),
+            stream_server: format!("rtmp://{}/live", ingest.local_addr().unwrap()),
+            stream_key: "key".into(),
+        })
+        .unwrap();
+        let counts = [&compositor.video_tee, &compositor.audio_tee].map(|tee| {
+            let count = Arc::new(AtomicU64::new(0));
+            let c = count.clone();
+            tee.static_pad("sink")
+                .unwrap()
+                .add_probe(gst::PadProbeType::BUFFER, move |_, _| {
+                    c.fetch_add(1, Ordering::Relaxed);
+                    gst::PadProbeReturn::Ok
+                });
+            count
+        });
+        let both_pass = |seen: [u64; 2]| {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                if (0..2).all(|i| counts[i].load(Ordering::Relaxed) > seen[i]) {
+                    return true;
+                }
+                if Instant::now() > deadline {
+                    return false;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        let running = compositor.clone();
+        std::thread::spawn(move || running.run());
+        compositor.play().unwrap();
+        assert!(both_pass([0, 0]), "the mixers never started");
+
+        for attach in 0..40 {
+            assert!(compositor.start_stream().is_ok());
+            // Buffers already in flight settle, then both counts have to move.
+            std::thread::sleep(Duration::from_millis(50));
+            let seen = [0, 1].map(|i| counts[i].load(Ordering::Relaxed));
+            assert!(both_pass(seen), "start {attach} stopped a mixer");
+            assert!(compositor.stop_stream().is_ok());
+        }
+    }
+
+    #[test]
+    fn a_vertical_program_is_the_scene_on_its_side() {
+        gst::init().unwrap();
+        let comp = Compositor::new(Config {
+            width: 160,
+            height: 90,
+            vertical: true,
+            fps: 5,
+            audio_kbps: 64,
+            mixer: "compositor".into(),
+            decode: String::new(),
+            encode: String::new(),
+            dashcam_url: String::new(),
+            hud_url: String::new(),
+            bed_volume: 1.0,
+            bed_settings: Map::new(),
+            stream_server: String::new(),
+            stream_key: String::new(),
+        })
+        .unwrap();
+        comp.play().unwrap();
+        let pad = comp.video_tee.static_pad("sink").unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let caps = loop {
+            if let Some(caps) = pad.current_caps() {
+                break caps;
+            }
+            assert!(Instant::now() < deadline, "the program never negotiated");
+            std::thread::sleep(Duration::from_millis(50));
+        };
+        comp.shutdown();
+        let s = caps.structure(0).unwrap();
+        assert_eq!(
+            (
+                s.get::<i32>("width").unwrap(),
+                s.get::<i32>("height").unwrap()
+            ),
+            (90, 160)
         );
     }
 
@@ -1143,6 +1296,7 @@ mod tests {
         let compositor = Compositor::new(Config {
             width: 320,
             height: 180,
+            vertical: false,
             fps: 10,
             audio_kbps: 64,
             mixer: "compositor".into(),
@@ -1221,5 +1375,44 @@ mod tests {
                 "a half-second run lasted {n}0 ms (sound: {sound}): {runs:?}"
             );
         }
+    }
+
+    /// A source that cannot be built counts each attempt; one that then
+    /// delivers a buffer starts the count over.
+    #[test]
+    fn a_failure_streak_is_cleared_by_the_first_buffer() {
+        gst::init().unwrap();
+        let pipeline = gst::parse::launch(
+            "audiotestsrc is-live=true wave=silence ! audiomixer name=amix ! fakesink",
+        )
+        .unwrap()
+        .downcast::<gst::Pipeline>()
+        .unwrap();
+        let mut slot = Slot::new(BED, &pipeline.by_name("amix").unwrap());
+        slot.desc = Some("no-such-element name=out".into());
+        for _ in 0..3 {
+            slot.start_or_retry(&pipeline);
+        }
+        assert_eq!(slot.fails.load(Ordering::Relaxed), 3);
+        assert_eq!(slot.media_state, "OBS_MEDIA_STATE_ERROR");
+        assert!(slot.retry_at.is_some(), "a failed source is retried");
+
+        slot.desc = Some("audiotestsrc is-live=true ! identity name=out".into());
+        pipeline.set_state(gst::State::Playing).unwrap();
+        let (reached, state, _) = pipeline.state(gst::ClockTime::from_seconds(10));
+        assert_eq!((reached.is_ok(), state), (true, gst::State::Playing));
+        slot.start_or_retry(&pipeline);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while slot.fails.load(Ordering::Relaxed) != 0 {
+            assert!(
+                Instant::now() < deadline,
+                "the streak outlived a buffer: {} failures, {}",
+                slot.fails.load(Ordering::Relaxed),
+                slot.media_state
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        slot.stop(&pipeline);
+        pipeline.set_state(gst::State::Null).unwrap();
     }
 }

@@ -16,6 +16,8 @@ data:
   DASHCAM_RTSP_URL: rtsp://mediamtx-twitch:8554/dashcam
   HUD_URL: http://onscreens-twitch:8080/onscreens/render/hud
   WEBSOCKET_PASSWORD: adanalife
+  STREAM_PLATFORM: twitch
+  DEPLOYMENT_ENVIRONMENT: stage-1
   STREAM_SERVER: rtmp://live.twitch.tv/app
 ---
 apiVersion: apps/v1
@@ -43,7 +45,7 @@ spec:
         app.kubernetes.io/instance: compositor-twitch
         app.kubernetes.io/part-of: tripbot
       annotations:
-        adanalife.dev/config-hash: 4e56fc13dc
+        adanalife.dev/config-hash: d5916ed103
     spec:
       securityContext:
         seccompProfile:
@@ -64,6 +66,9 @@ spec:
                 name: compositor-twitch-config
             - secretRef:
                 name: obs-stream-key
+                optional: true
+            - secretRef:
+                name: sentry-playout
                 optional: true
           volumeMounts:
             - name: music

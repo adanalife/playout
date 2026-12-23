@@ -61,6 +61,9 @@ pub(crate) struct Player {
     /// Once it exceeds the playlist length the whole corpus is bad and the
     /// error goes fatal instead of spinning through recovery forever.
     pub(crate) recoveries: AtomicUsize,
+    /// Bins discarded before they produced a pad: out of the pipeline, still
+    /// running, and stopped once their start-up is over (see `discard`).
+    pub(crate) doomed: Mutex<Vec<gst::Element>>,
     /// Clip durations (ms) by playlist index, discovered by seek walks under
     /// their per-seek probe budget and cached for the process lifetime (the
     /// corpus is immutable while running, like `files`).
@@ -420,6 +423,16 @@ impl Player {
         let player = Arc::clone(self);
         let concat_pad = sinkpad.clone();
         decode.connect_pad_added(move |decode, pad| {
+            // Discarded while it was starting: its concat pad is gone, and
+            // with a pad out its start-up is over, so it can stop.
+            if player.doomed.lock().unwrap().contains(decode) {
+                let player = Arc::clone(&player);
+                let decode = decode.clone();
+                glib::idle_add_once(move || {
+                    player.bury(&decode);
+                });
+                return;
+            }
             // No seek requested: link straight into concat. The clip's buffers
             // block there until every earlier pad finishes.
             if offset_ms <= 0 {
@@ -508,7 +521,8 @@ impl Player {
     /// clip is spawned again in the same place; a second stall is reported as
     /// the clip's error, which skips past it. Main loop only.
     fn on_clip_stalled(self: &Arc<Self>, bin: &gst::Element, retry: bool) {
-        if !bin.src_pads().is_empty() {
+        // A discarded bin that never got a pad: long past its start-up.
+        if self.bury(bin) || !bin.src_pads().is_empty() {
             return;
         }
         let Some((pos, index, offset_ms, ended)) = ({
@@ -697,13 +711,7 @@ impl Player {
             was_active,
             "clip failed; skipping past it"
         );
-        // Same teardown order as teardown_preroll: release the concat pad
-        // before Null, or the bin's streaming thread parked in concat holds
-        // the stream lock set_state needs. Releasing the *active* pad is also
-        // what makes concat cut to the prerolled clip.
-        self.concat.release_request_pad(&failed.pad);
-        failed.bin.set_state(gst::State::Null).ok();
-        self.pipeline.remove(&failed.bin).ok();
+        self.discard(&failed.bin, &failed.pad);
         let next = if was_active {
             self.mark_active();
             // Preroll the promoted clip's successor, like a natural boundary.
@@ -741,19 +749,50 @@ impl Player {
         }
     }
 
+    /// Drop a clip's bin: release its concat pad, stop it, remove it.
+    ///
+    /// A bin with no pad yet is still starting, and stopping it then can hang
+    /// the caller for good: its typefind thread, announcing the type, waits
+    /// for a lock the state change holds, while the state change waits for
+    /// that thread to stop. Such a bin only leaves the pipeline here and keeps
+    /// running, unlinked; `bury` stops it when its pad appears or its start
+    /// deadline passes. Main loop only.
+    fn discard(&self, bin: &gst::Element, pad: &gst::Pad) {
+        // Listed before the concat pad goes, so a pad-added racing this never
+        // links into a released pad.
+        self.doomed.lock().unwrap().push(bin.clone());
+        // Released before the bin stops: a prerolled bin's streaming thread is
+        // parked inside concat waiting for its turn, holding its pad's stream
+        // lock — set_state(Null) needs that lock to deactivate the pad and
+        // deadlocks unless the release wakes the waiter first. Releasing the
+        // *active* pad is also what makes concat cut to the prerolled clip.
+        self.concat.release_request_pad(pad);
+        if bin.src_pads().is_empty() {
+            self.pipeline.remove(bin).ok();
+        } else {
+            self.bury(bin);
+        }
+    }
+
+    /// Stop a discarded bin. False when `bin` is not one, or already stopped.
+    fn bury(&self, bin: &gst::Element) -> bool {
+        let mut doomed = self.doomed.lock().unwrap();
+        let Some(pos) = doomed.iter().position(|b| b == bin) else {
+            return false;
+        };
+        doomed.remove(pos);
+        drop(doomed);
+        bin.set_state(gst::State::Null).ok();
+        self.pipeline.remove(bin).ok();
+        true
+    }
+
     /// Tear down the prerolled clip(s) behind the active one, releasing their
     /// concat pads — so a following `spawn` becomes concat's next pad.
     fn teardown_preroll(&self) {
         let extra: Vec<Clip> = self.clips.lock().unwrap().drain(1..).collect();
         for c in extra {
-            // Release the concat pad BEFORE stopping the bin: the prerolled
-            // bin's streaming thread is parked inside concat waiting for its
-            // turn, holding its pad's stream lock — set_state(Null) needs
-            // that lock to deactivate the pad and deadlocks unless the
-            // release wakes the waiter first.
-            self.concat.release_request_pad(&c.pad);
-            c.bin.set_state(gst::State::Null).ok();
-            self.pipeline.remove(&c.bin).ok();
+            self.discard(&c.bin, &c.pad);
         }
     }
 
@@ -839,9 +878,7 @@ impl Player {
         }
         info!("cutting a clip whose seek is still pending");
         self.clips.lock().unwrap().retain(|c| c.bin != bin);
-        self.concat.release_request_pad(&pad);
-        bin.set_state(gst::State::Null).ok();
-        self.pipeline.remove(&bin).ok();
+        self.discard(&bin, &pad);
         self.promote();
     }
 
@@ -927,6 +964,7 @@ impl Player {
             clips: Mutex::new(Vec::new()),
             passthrough: true,
             recoveries: AtomicUsize::new(0),
+            doomed: Mutex::new(Vec::new()),
             durations: Mutex::new(HashMap::new()),
         })
     }
@@ -1030,6 +1068,27 @@ mod tests {
     /// A bin with no decoded pad at its deadline is replaced by a second try
     /// at the same clip, in the same place in the queue. An idle player's
     /// bins never stream, so every one of them reads as dead on arrival.
+    /// A preroll torn down before it has a pad is not stopped on the spot —
+    /// that state change can deadlock against its typefind thread — but leaves
+    /// the pipeline and is stopped at its start deadline.
+    #[test]
+    fn a_preroll_with_no_pad_leaves_the_pipeline_and_is_stopped_later() {
+        let p = Player::idle(&["s1"; 3], &["s1"]);
+        p.spawn(0, 0);
+        p.spawn(1, 0);
+        let preroll = bin(&p, 1);
+
+        p.play_index(2, 0);
+        assert_eq!(p.queue(), [(0, 0), (2, 0)]);
+        assert_eq!(bins_and_pads(&p), (2, 2));
+        assert_eq!(*p.doomed.lock().unwrap(), std::slice::from_ref(&preroll));
+
+        p.on_clip_stalled(&preroll, false);
+        assert!(p.doomed.lock().unwrap().is_empty());
+        assert_eq!(p.queue(), [(0, 0), (2, 0)]);
+        assert!(!p.bury(&preroll));
+    }
+
     #[test]
     fn a_clip_that_never_started_is_spawned_again_in_place() {
         let p = Player::idle(&["s1"; 4], &["s1"]);

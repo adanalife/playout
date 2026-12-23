@@ -366,6 +366,7 @@ async fn run(platform: String, deployment_env: String) -> Result<()> {
         clips: Mutex::new(Vec::new()),
         passthrough,
         recoveries: AtomicUsize::new(0),
+        doomed: Mutex::new(Vec::new()),
         durations: Mutex::new(HashMap::new()),
     });
 

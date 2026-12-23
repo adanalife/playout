@@ -18,7 +18,7 @@ import json
 
 from config import PORTS, SERVICES, EnvConfig
 from constructs import Construct
-from playout_app import CONFIG_HASH_ANNOTATION, PART_OF, _obj, emit_image_gate
+from playout_app import CONFIG_HASH_ANNOTATION, PART_OF, SENTRY_SECRET, _obj, emit_image_gate
 
 IMAGE = "ghcr.io/adanalife/compositor"
 WEBSOCKET_PORT = PORTS["obs_websocket"]  # the binary's WEBSOCKET_PORT default
@@ -81,6 +81,10 @@ class CompositorInstance(Construct):
                 f"{PORTS['onscreens_http']}/onscreens/render/hud"
             ),
             "WEBSOCKET_PASSWORD": WEBSOCKET_PASSWORD,
+            # Sentry's platform tag and environment (the k8s namespace, as on
+            # playout); only prod-1 reports.
+            "STREAM_PLATFORM": platform,
+            "DEPLOYMENT_ENVIRONMENT": ns,
             **(
                 {"STREAM_SERVER": STREAM_SERVERS[platform]}
                 if platform in STREAM_SERVERS
@@ -116,6 +120,9 @@ class CompositorInstance(Construct):
                 # Absent where the env does not stream: with no key the
                 # compositor runs the program and leaves the output idle.
                 {"secretRef": {"name": stream_key_secret(platform), "optional": True}},
+                # Sentry DSN, the Secret playout's chart emits per namespace.
+                # Optional: the binary no-ops without SENTRY_DSN.
+                {"secretRef": {"name": SENTRY_SECRET, "optional": True}},
             ],
             "volumeMounts": [
                 {"name": "music", "mountPath": MUSIC_MOUNT, "readOnly": True}
