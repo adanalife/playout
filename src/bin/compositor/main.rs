@@ -68,6 +68,7 @@ fn config() -> Result<Config> {
     Ok(Config {
         width: env_num("WIDTH", 1920)?,
         height: env_num("HEIGHT", 1080)?,
+        vertical: env_or("VERTICAL", "false") == "true",
         fps,
         audio_kbps: env_num("AUDIO_KBPS", 160)?,
         mixer: env_or("COMPOSITOR_MIXER", "compositor background=black"),
@@ -146,6 +147,7 @@ async fn run() -> Result<()> {
         version = VERSION,
         width = cfg.width,
         height = cfg.height,
+        vertical = cfg.vertical,
         fps = cfg.fps,
         mixer = cfg.mixer,
         "compositor starting"

@@ -54,8 +54,11 @@ pub struct Event {
 
 #[derive(Clone, Debug)]
 pub struct Config {
+    /// The scene's size. A vertical program is this scene turned a quarter
+    /// turn clockwise, so it goes out `height` wide and `width` tall.
     pub width: u32,
     pub height: u32,
+    pub vertical: bool,
     pub fps: u32,
     pub audio_kbps: u32,
     /// Launch fragments for the three stages that differ between a software
@@ -390,13 +393,20 @@ fn db_to_mul(db: f64) -> f64 {
 impl Compositor {
     pub fn new(cfg: Config) -> Result<Arc<Self>> {
         let (w, h, fps) = (cfg.width, cfg.height, cfg.fps);
-        let preview_h = PREVIEW_WIDTH * h / w;
+        // shortcut: videoflip turns frames on the CPU; a VA mixer wants
+        // `vapostproc video-direction=90r` here instead.
+        let (turn, out_w, out_h) = if cfg.vertical {
+            ("! videoflip method=clockwise ", h, w)
+        } else {
+            ("", w, h)
+        };
+        let preview_h = PREVIEW_WIDTH * out_h / out_w;
         // async=false on every permanent sink: none of them may gate the
         // pipeline reaching PLAYING on data that a broken source never sends.
         let desc = format!(
             "videotestsrc is-live=true pattern=black \
                ! video/x-raw,width={w},height={h},framerate={fps}/1 \
-               ! {mixer} name=vmix ! video/x-raw,width={w},height={h},framerate={fps}/1 ! tee name=vtee \
+               ! {mixer} name=vmix ! video/x-raw,width={w},height={h},framerate={fps}/1 {turn}! tee name=vtee \
              vtee. ! queue ! fakesink sync=true async=false \
              vtee. ! queue leaky=downstream max-size-buffers=2 ! videorate ! video/x-raw,framerate=1/1 \
                ! videoscale ! videoconvert ! video/x-raw,width={PREVIEW_WIDTH},height={preview_h} \
@@ -1096,6 +1106,7 @@ mod tests {
         let comp = Compositor::new(Config {
             width: 160,
             height: 90,
+            vertical: false,
             fps: 5,
             audio_kbps: 64,
             mixer: "compositor".into(),
@@ -1205,6 +1216,47 @@ mod tests {
     }
 
     #[test]
+    fn a_vertical_program_is_the_scene_on_its_side() {
+        gst::init().unwrap();
+        let comp = Compositor::new(Config {
+            width: 160,
+            height: 90,
+            vertical: true,
+            fps: 5,
+            audio_kbps: 64,
+            mixer: "compositor".into(),
+            decode: String::new(),
+            encode: String::new(),
+            dashcam_url: String::new(),
+            hud_url: String::new(),
+            bed_volume: 1.0,
+            bed_settings: Map::new(),
+            stream_server: String::new(),
+            stream_key: String::new(),
+        })
+        .unwrap();
+        comp.play().unwrap();
+        let pad = comp.video_tee.static_pad("sink").unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let caps = loop {
+            if let Some(caps) = pad.current_caps() {
+                break caps;
+            }
+            assert!(Instant::now() < deadline, "the program never negotiated");
+            std::thread::sleep(Duration::from_millis(50));
+        };
+        comp.shutdown();
+        let s = caps.structure(0).unwrap();
+        assert_eq!(
+            (
+                s.get::<i32>("width").unwrap(),
+                s.get::<i32>("height").unwrap()
+            ),
+            (90, 160)
+        );
+    }
+
+    #[test]
     fn level_decibels_become_linear_multipliers() {
         assert!((db_to_mul(0.0) - 1.0).abs() < 1e-9);
         assert!((db_to_mul(-20.0) - 0.1).abs() < 1e-9);
@@ -1244,6 +1296,7 @@ mod tests {
         let compositor = Compositor::new(Config {
             width: 320,
             height: 180,
+            vertical: false,
             fps: 10,
             audio_kbps: 64,
             mixer: "compositor".into(),

@@ -112,6 +112,7 @@ Configuration is environment variables:
 | Variable | Default | |
 |---|---|---|
 | `WIDTH` `HEIGHT` `FPS` | `1920` `1080` `60` | the program canvas |
+| `VERTICAL` | `false` | `true` turns the scene a quarter turn clockwise for a portrait platform: the program goes out `HEIGHT` wide and `WIDTH` tall |
 | `VIDEO_KBPS` `AUDIO_KBPS` | `6000` `160` | |
 | `DASHCAM_RTSP_URL` | unset | the playout relay; unset leaves the base black |
 | `HUD_URL` | unset | the HUD page; needs the `wpevideosrc` element (Linux only) |
