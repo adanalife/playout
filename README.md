@@ -91,7 +91,7 @@ fakesinks, so the core keeps time with no input and no output. The dashcam,
 the HUD, the bed and the stream output are each a bin attached to that core: a
 source that errors, ends or is repointed is rebuilt on its own (every 2s until
 it holds), and the output starts, stops and reconnects without the picture
-stopping.
+stopping. If the video mixer itself produces no frame for 90–120s, the process exits for a restart (the frame watchdog playout runs, over the mixer's frame count).
 
 It is controlled over the **obs-websocket v5 protocol** (JSON and MessagePack
 encodings, password auth), so a client that drives OBS drives it unchanged.

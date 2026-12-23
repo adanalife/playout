@@ -509,6 +509,11 @@ impl Compositor {
         Ok(())
     }
 
+    /// Frames the mixer has produced since the process started.
+    pub fn frames(&self) -> u64 {
+        self.frames.load(Ordering::Relaxed)
+    }
+
     pub fn shutdown(&self) {
         self.pipeline.set_state(gst::State::Null).ok();
     }
@@ -849,7 +854,7 @@ impl Compositor {
 
     pub fn stats(&self) -> Value {
         let now = Instant::now();
-        let total = self.frames.load(Ordering::Relaxed);
+        let total = self.frames();
         let mut inner = self.lock();
         // The rate since the previous read, so it tracks the present rather
         // than averaging over the process's whole life.
@@ -1101,6 +1106,36 @@ mod tests {
             reading.data,
             json!({"inputs": [{"inputName": BED, "inputLevelsMul": [[0.0, 0.0, 0.0], [0.0, 0.0, 0.0]]}]})
         );
+    }
+
+    /// The count the frame watchdog reads: it has to climb on a core with no
+    /// source and no output, or an idle compositor would be restarted.
+    #[test]
+    fn the_frame_count_climbs_with_no_source_and_no_output() {
+        gst::init().unwrap();
+        let comp = Compositor::new(Config {
+            width: 160,
+            height: 90,
+            fps: 5,
+            audio_kbps: 64,
+            mixer: "compositor".into(),
+            decode: String::new(),
+            encode: String::new(),
+            dashcam_url: String::new(),
+            hud_url: String::new(),
+            bed_volume: 1.0,
+            bed_settings: Map::new(),
+            stream_server: String::new(),
+            stream_key: String::new(),
+        })
+        .unwrap();
+        comp.play().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while comp.frames() < 3 {
+            assert!(Instant::now() < deadline, "the mixer produced no frames");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        comp.shutdown();
     }
 
     #[test]

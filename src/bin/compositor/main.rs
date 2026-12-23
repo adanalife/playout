@@ -4,6 +4,11 @@
 //! clients that drive OBS drive this.
 
 mod pipeline;
+// playout's module, shared for its frame watchdog; the RTSP publish probe
+// beside it has no use here.
+#[allow(dead_code)]
+#[path = "../../watchdog.rs"]
+mod watchdog;
 mod ws;
 
 use anyhow::{Context, Result};
@@ -120,6 +125,14 @@ async fn main() -> Result<()> {
         let comp = comp.clone();
         tokio::task::spawn_blocking(move || comp.run())
     };
+    // A mixer that stops producing frames posts no error and leaves the
+    // control socket answering, so liveness stays 200 over a frozen picture.
+    // Exit outright: a teardown would join the streaming thread that stalled.
+    let mixed = comp.clone();
+    tokio::spawn(watchdog::run_frames(
+        move || mixed.frames(),
+        || std::process::exit(1),
+    ));
     let app = ws::router(comp.clone(), &env_or("WEBSOCKET_PASSWORD", ""));
     let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
 
