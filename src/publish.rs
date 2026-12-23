@@ -232,17 +232,30 @@ impl Output {
         let gap_start = self.gap_start.lock().unwrap().take();
         let mut attach = || -> Result<()> {
             let elements = make_encode_branch(&self.encoder_name, &self.rtsp_url, gap_start)?;
-            link_branch(&self.pipeline, &self.tee, &elements)?;
+            let refs: Vec<&gst::Element> = elements.iter().collect();
+            self.pipeline.add_many(&refs)?;
             // Publish the branch before starting it: a sink that errors during
             // its state change must already be classifiable as the branch's.
             *branch = elements.clone();
-            for e in elements.iter().rev() {
-                if let Err(e) = e.sync_state_with_parent() {
-                    Self::detach_locked(&self.pipeline, &self.tee, &mut branch);
-                    return Err(e).context("starting publish branch");
-                }
+            // Start the branch, then feed it. A tee pad linked to a queue
+            // that has not started is flushing; a frame pushed there returns
+            // FLUSHING through the tee to the clip's demuxer, which stops
+            // without a bus error and takes the whole stream with it.
+            let started = gst::Element::link_many(&refs)
+                .context("linking publish branch")
+                .and_then(|()| {
+                    for e in elements.iter().rev() {
+                        e.sync_state_with_parent()
+                            .context("starting publish branch")?;
+                    }
+                    self.tee
+                        .link(&elements[0])
+                        .context("feeding publish branch")
+                });
+            if started.is_err() {
+                Self::detach_locked(&self.pipeline, &self.tee, &mut branch);
             }
-            Ok(())
+            started
         };
         if let Err(e) = attach() {
             *self.gap_start.lock().unwrap() = gap_start;
@@ -442,6 +455,67 @@ mod tests {
         assert!(out.on_error(inner.upcast_ref::<gst::Object>()));
         assert!(!out.publishing.load(Ordering::SeqCst));
         assert_eq!(out.tee.src_pads().len(), 1);
+    }
+
+    /// Attaching the publish must not stop the stream it attaches to. A tee
+    /// pad linked to an element that has not started is flushing, a buffer
+    /// pushed there comes back FLUSHING, the tee hands that upstream, and the
+    /// source stops for good without a bus error: map, playhead and publish
+    /// all freeze until a watchdog restarts the process. The source here
+    /// pushes as fast as it can, so any such window is hit on every attach.
+    #[test]
+    fn attaching_the_publish_leaves_the_stream_running() {
+        use std::sync::atomic::AtomicU64;
+
+        gst::init().unwrap();
+        // A relay that accepts and never answers: the sink sits in its
+        // connect for the length of the test instead of erroring out.
+        let relay = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("rtsp://{}/dashcam", relay.local_addr().unwrap());
+
+        let pipeline = gst::Pipeline::new();
+        let src = gst::ElementFactory::make("fakesrc").build().unwrap();
+        src.set_property_from_str("sizetype", "fixed");
+        src.set_property("sizemax", 64i32);
+        let caps = gst::ElementFactory::make("capsfilter").build().unwrap();
+        caps.set_property(
+            "caps",
+            gst::Caps::builder("video/x-h264")
+                .field("stream-format", "byte-stream")
+                .field("alignment", "au")
+                .build(),
+        );
+        let tee = gst::ElementFactory::make("tee").build().unwrap();
+        pipeline.add_many([&src, &caps, &tee]).unwrap();
+        gst::Element::link_many([&src, &caps, &tee]).unwrap();
+        let frames = Arc::new(AtomicU64::new(0));
+        let counter = Arc::clone(&frames);
+        tee.static_pad("sink")
+            .unwrap()
+            .add_probe(gst::PadProbeType::BUFFER, move |_, _| {
+                counter.fetch_add(1, Ordering::SeqCst);
+                gst::PadProbeReturn::Ok
+            });
+        let out = Output::new(pipeline.clone(), tee, "passthrough".to_string(), url).unwrap();
+        pipeline.set_state(gst::State::Playing).unwrap();
+        let wait_past = |n: u64| {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while frames.load(Ordering::SeqCst) <= n && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            frames.load(Ordering::SeqCst) > n
+        };
+        assert!(wait_past(0), "the source never started");
+
+        for attach in 0..20 {
+            out.attach_publish().unwrap();
+            // Frames already in flight settle, then the count has to move.
+            std::thread::sleep(Duration::from_millis(20));
+            let seen = frames.load(Ordering::SeqCst);
+            assert!(wait_past(seen), "attach {attach} stopped the stream");
+            out.detach_publish();
+        }
+        pipeline.set_state(gst::State::Null).unwrap();
     }
 
     /// A branch attached mid-GOP must stay dark until a keyframe: a delta
