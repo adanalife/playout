@@ -9,7 +9,7 @@
 //! removed and rebuilt on its own, and the stream output comes and goes
 //! without the picture stopping.
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -99,6 +99,8 @@ struct Slot {
     /// neither a hole nor an overlap.
     tail_end: Option<gst::ClockTime>,
     retry_at: Option<Instant>,
+    /// Failures in a row; the source's first buffer clears it.
+    fails: Arc<AtomicU32>,
     media_state: &'static str,
 }
 
@@ -114,6 +116,7 @@ impl Slot {
             draining: Vec::new(),
             tail_end: None,
             retry_at: None,
+            fails: Arc::default(),
             media_state: "OBS_MEDIA_STATE_NONE",
         }
     }
@@ -190,9 +193,14 @@ impl Slot {
         let owner = parsed.downgrade();
         let (drains, end) = (self.from_zero, AtomicU64::new(0));
         let probed = gst::PadProbeType::BUFFER | gst::PadProbeType::EVENT_DOWNSTREAM;
+        let (name, fails) = (self.name, self.fails.clone());
         out.add_probe(probed, move |pad, info| {
             match &info.data {
                 Some(gst::PadProbeData::Buffer(buf)) => {
+                    let streak = fails.swap(0, Ordering::Relaxed);
+                    if streak > 0 {
+                        info!(input = name, streak, "source recovered");
+                    }
                     let segment = pad.sticky_event::<gst::event::Segment>(0);
                     let start = segment
                         .as_ref()
@@ -257,16 +265,20 @@ impl Slot {
     /// Start now, or schedule another attempt when the source cannot be built.
     fn start_or_retry(&mut self, pipeline: &gst::Pipeline) {
         if let Err(e) = self.start(pipeline) {
-            warn!(
-                input = self.name,
-                err = format!("{e:#}"),
-                "source failed to start"
-            );
-            self.fail();
+            self.fail(&format!("{e:#}"));
         }
     }
 
-    fn fail(&mut self) {
+    /// Record a failure and schedule the next attempt. A source that stays
+    /// down is retried every `RETRY` but warned about only on failures 1, 2,
+    /// 4, 8, … of the streak, so a day of outage is a dozen lines, not 43,000.
+    fn fail(&mut self, err: &str) {
+        let streak = self.fails.fetch_add(1, Ordering::Relaxed) + 1;
+        if streak.is_power_of_two() {
+            warn!(input = self.name, err, streak, "source failed");
+        } else {
+            debug!(input = self.name, err, streak, "source failed");
+        }
         self.media_state = "OBS_MEDIA_STATE_ERROR";
         self.retry_at = Some(Instant::now() + RETRY);
     }
@@ -553,9 +565,8 @@ impl Compositor {
                 } = &mut *inner;
                 for slot in [dashcam, hud, bed] {
                     if slot.owns(src) {
-                        warn!(input = slot.name, err = detail, "source failed");
                         slot.stop(&self.pipeline);
-                        slot.fail();
+                        slot.fail(&detail);
                         return Ok(());
                     }
                 }
@@ -608,7 +619,7 @@ impl Compositor {
                     for slot in [dashcam, hud] {
                         if slot.owns(src) {
                             slot.stop(&self.pipeline);
-                            slot.fail();
+                            slot.fail("stream ended");
                         }
                     }
                 }
@@ -1221,5 +1232,44 @@ mod tests {
                 "a half-second run lasted {n}0 ms (sound: {sound}): {runs:?}"
             );
         }
+    }
+
+    /// A source that cannot be built counts each attempt; one that then
+    /// delivers a buffer starts the count over.
+    #[test]
+    fn a_failure_streak_is_cleared_by_the_first_buffer() {
+        gst::init().unwrap();
+        let pipeline = gst::parse::launch(
+            "audiotestsrc is-live=true wave=silence ! audiomixer name=amix ! fakesink",
+        )
+        .unwrap()
+        .downcast::<gst::Pipeline>()
+        .unwrap();
+        let mut slot = Slot::new(BED, &pipeline.by_name("amix").unwrap());
+        slot.desc = Some("no-such-element name=out".into());
+        for _ in 0..3 {
+            slot.start_or_retry(&pipeline);
+        }
+        assert_eq!(slot.fails.load(Ordering::Relaxed), 3);
+        assert_eq!(slot.media_state, "OBS_MEDIA_STATE_ERROR");
+        assert!(slot.retry_at.is_some(), "a failed source is retried");
+
+        slot.desc = Some("audiotestsrc is-live=true ! identity name=out".into());
+        pipeline.set_state(gst::State::Playing).unwrap();
+        let (reached, state, _) = pipeline.state(gst::ClockTime::from_seconds(10));
+        assert_eq!((reached.is_ok(), state), (true, gst::State::Playing));
+        slot.start_or_retry(&pipeline);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while slot.fails.load(Ordering::Relaxed) != 0 {
+            assert!(
+                Instant::now() < deadline,
+                "the streak outlived a buffer: {} failures, {}",
+                slot.fails.load(Ordering::Relaxed),
+                slot.media_state
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        slot.stop(&pipeline);
+        pipeline.set_state(gst::State::Null).unwrap();
     }
 }
