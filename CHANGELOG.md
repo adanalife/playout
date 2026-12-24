@@ -2,6 +2,36 @@
 
 <!-- towncrier release notes start -->
 
+## [v1.7.0] — 2026-12-24
+
+### Added
+
+- Each release publishes the compositor image as `ghcr.io/adanalife/compositor:<version>`, and prod's compositor pin moves with the release. ([#295](https://github.com/adanalife/playout/pull/295))
+- The compositor takes `VERTICAL=true` for a portrait platform: the scene goes out turned a quarter turn clockwise, as OBS's Vertical scene does. ([#296](https://github.com/adanalife/playout/pull/296))
+- The compositor reports its fatal errors and panics to Sentry on prod, in playout's project, tagged with the platform. ([#302](https://github.com/adanalife/playout/pull/302))
+
+### Fixed
+
+- The compositor image carries the car-hum drone and boots on it, so a pod has sound before a client picks a bed and tripbot's car-hum voicings and audio-watchdog fallback have a file to play. ([#288](https://github.com/adanalife/playout/pull/288))
+- The compositor meters a background-audio bed that is absent, stalled or stuck opening at zero instead of sending no meter at all, so a client watching for dead air sees silence and can fall back. ([#289](https://github.com/adanalife/playout/pull/289))
+- Compositor: a looping bed plays every pass to its end, and a track that ends is heard out; the last ~0.64 s was cut at each loop point. ([#290](https://github.com/adanalife/playout/pull/290))
+- The compositor's stream frame count now stops when the encoder or ingest stalls, so the encoder-wedged alert can fire for it. ([#293](https://github.com/adanalife/playout/pull/293))
+- A compositor source that stays down is logged a dozen times a day instead of every two seconds, and its recovery is logged once. ([#294](https://github.com/adanalife/playout/pull/294))
+- The compositor exits for a restart when its video mixer stops producing frames, instead of answering healthy over a frozen picture. ([#297](https://github.com/adanalife/playout/pull/297))
+- A deploy handoff no longer risks freezing the stream: the publish branch is started before the tee feeds it, so a frame can no longer land on a pad that is not running yet and stop the clip that sent it. ([#298](https://github.com/adanalife/playout/pull/298))
+- Starting the compositor's stream no longer risks stalling a mixer: the output branch is started before the tees feed it. ([#299](https://github.com/adanalife/playout/pull/299))
+- The compositor no longer crashes or stops sending frames when a finished bed track is cleared away just as the stream starts. ([#299](https://github.com/adanalife/playout/pull/299))
+- A command that replaces a clip still starting up can no longer freeze playout: the half-started clip is taken out of the pipeline and stopped once its start-up is over. ([#300](https://github.com/adanalife/playout/pull/300))
+- playout exits when its HTTP port is already taken, instead of playing on with no server for a probe to reach. ([#301](https://github.com/adanalife/playout/pull/301))
+
+### CI / Tooling
+
+- A PR opened with labels no longer risks a canceled `gates / gates` run blocking its merge: label events run in their own concurrency group. ([#287](https://github.com/adanalife/playout/pull/287))
+
+### Misc
+
+- The compositor's tests compile again: the stalled-output test names the vertical setting. ([#303](https://github.com/adanalife/playout/pull/303))
+
 ## [v1.6.0] — 2026-12-23
 
 ### Added

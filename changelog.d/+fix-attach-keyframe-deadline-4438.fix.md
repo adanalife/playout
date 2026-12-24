@@ -1,1 +1,0 @@
-A deploy handoff no longer risks freezing the stream: the publish branch is started before the tee feeds it, so a frame can no longer land on a pad that is not running yet and stop the clip that sent it.
