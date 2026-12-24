@@ -1,0 +1,637 @@
+{
+  "_comment": "Generated from pkg/onscreens-events, pkg/playout-events and pkg/obs-events via `go generate ./pkg/contract` — do not hand-edit. The NATS command subject + envelope registry: the onscreens commands tripbot and the admin console publish and onscreens-server consumes, the playback commands playout consumes with the lastplayed record it keeps, and the OBS reload tripbot consumes; payload schemas are JSON Schema (draft 2020-12).",
+  "subject_pattern": "tripbot.{env}.{domain}.{verb}.{platform}",
+  "subjects": {
+    "middle_show": {
+      "subject": "tripbot.{env}.onscreens.middle.show.{platform}",
+      "transport": "core",
+      "schema": {
+        "type": "object",
+        "title": "MiddleShow",
+        "properties": {
+          "emitted_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "msg": {
+            "type": "string"
+          },
+          "hide_after_seconds": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "emitted_at",
+          "msg"
+        ]
+      }
+    },
+    "middle_hide": {
+      "subject": "tripbot.{env}.onscreens.middle.hide.{platform}",
+      "transport": "core",
+      "schema": {
+        "type": "object",
+        "title": "Command",
+        "properties": {
+          "emitted_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "required": [
+          "emitted_at"
+        ]
+      }
+    },
+    "leaderboard_show": {
+      "subject": "tripbot.{env}.onscreens.leaderboard.show.{platform}",
+      "transport": "core",
+      "schema": {
+        "type": "object",
+        "title": "LeaderboardShow",
+        "properties": {
+          "emitted_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "title": {
+            "type": "string"
+          },
+          "rows": {
+            "type": "array",
+            "items": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "required": [
+          "emitted_at",
+          "title",
+          "rows"
+        ]
+      }
+    },
+    "leaderboard_hide": {
+      "subject": "tripbot.{env}.onscreens.leaderboard.hide.{platform}",
+      "transport": "core",
+      "schema": {
+        "type": "object",
+        "title": "Command",
+        "properties": {
+          "emitted_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "required": [
+          "emitted_at"
+        ]
+      }
+    },
+    "timewarp_show": {
+      "subject": "tripbot.{env}.onscreens.timewarp.show.{platform}",
+      "transport": "core",
+      "schema": {
+        "type": "object",
+        "title": "TimewarpShow",
+        "properties": {
+          "emitted_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "username": {
+            "type": "string"
+          },
+          "no_background": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "emitted_at",
+          "username"
+        ]
+      }
+    },
+    "timewarp_hide": {
+      "subject": "tripbot.{env}.onscreens.timewarp.hide.{platform}",
+      "transport": "core",
+      "schema": {
+        "type": "object",
+        "title": "Command",
+        "properties": {
+          "emitted_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "required": [
+          "emitted_at"
+        ]
+      }
+    },
+    "gps_show": {
+      "subject": "tripbot.{env}.onscreens.gps.show.{platform}",
+      "transport": "core",
+      "schema": {
+        "type": "object",
+        "title": "Command",
+        "properties": {
+          "emitted_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "required": [
+          "emitted_at"
+        ]
+      }
+    },
+    "gps_hide": {
+      "subject": "tripbot.{env}.onscreens.gps.hide.{platform}",
+      "transport": "core",
+      "schema": {
+        "type": "object",
+        "title": "Command",
+        "properties": {
+          "emitted_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "required": [
+          "emitted_at"
+        ]
+      }
+    },
+    "reply_show": {
+      "subject": "tripbot.{env}.onscreens.reply.show.{platform}",
+      "transport": "core",
+      "schema": {
+        "type": "object",
+        "title": "ReplyShow",
+        "properties": {
+          "emitted_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "username": {
+            "type": "string"
+          },
+          "msg": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "emitted_at",
+          "username",
+          "msg"
+        ]
+      }
+    },
+    "minimap_show": {
+      "subject": "tripbot.{env}.onscreens.minimap.show.{platform}",
+      "transport": "core",
+      "schema": {
+        "type": "object",
+        "title": "Command",
+        "properties": {
+          "emitted_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "required": [
+          "emitted_at"
+        ]
+      }
+    },
+    "minimap_hide": {
+      "subject": "tripbot.{env}.onscreens.minimap.hide.{platform}",
+      "transport": "core",
+      "schema": {
+        "type": "object",
+        "title": "Command",
+        "properties": {
+          "emitted_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "required": [
+          "emitted_at"
+        ]
+      }
+    },
+    "gauge_show": {
+      "subject": "tripbot.{env}.onscreens.gauge.show.{platform}",
+      "transport": "core",
+      "schema": {
+        "type": "object",
+        "title": "GaugeShow",
+        "properties": {
+          "emitted_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "fraction": {
+            "type": "number"
+          },
+          "label": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "emitted_at",
+          "fraction"
+        ]
+      }
+    },
+    "gauge_hide": {
+      "subject": "tripbot.{env}.onscreens.gauge.hide.{platform}",
+      "transport": "core",
+      "schema": {
+        "type": "object",
+        "title": "Command",
+        "properties": {
+          "emitted_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "required": [
+          "emitted_at"
+        ]
+      }
+    },
+    "weather_show": {
+      "subject": "tripbot.{env}.onscreens.weather.show.{platform}",
+      "transport": "core",
+      "schema": {
+        "type": "object",
+        "title": "Command",
+        "properties": {
+          "emitted_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "required": [
+          "emitted_at"
+        ]
+      }
+    },
+    "location_update": {
+      "subject": "tripbot.{env}.onscreens.location.update.{platform}",
+      "transport": "core",
+      "schema": {
+        "type": "object",
+        "title": "LocationData",
+        "properties": {
+          "emitted_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "location": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          },
+          "date": {
+            "type": "string"
+          },
+          "weather": {
+            "type": "string"
+          },
+          "sunset": {
+            "type": "string"
+          },
+          "lat": {
+            "type": "number"
+          },
+          "lng": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "emitted_at",
+          "location",
+          "state",
+          "date",
+          "weather",
+          "sunset",
+          "lat",
+          "lng"
+        ]
+      }
+    },
+    "rotator_config": {
+      "subject": "tripbot.{env}.onscreens.rotator.config.{platform}",
+      "transport": "core",
+      "schema": {
+        "type": "object",
+        "title": "RotatorConfig",
+        "properties": {
+          "emitted_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "left": {
+            "type": "object",
+            "title": "RotatorCorner",
+            "properties": {
+              "messages": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "title": "RotatorMessage",
+                  "properties": {
+                    "text": {
+                      "type": "string"
+                    },
+                    "platforms": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "weight": {
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "text"
+                  ]
+                }
+              },
+              "promo_messages": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "title": "RotatorMessage",
+                  "properties": {
+                    "text": {
+                      "type": "string"
+                    },
+                    "platforms": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "weight": {
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "text"
+                  ]
+                }
+              }
+            },
+            "required": [
+              "messages",
+              "promo_messages"
+            ]
+          },
+          "right": {
+            "type": "object",
+            "title": "RotatorCorner",
+            "properties": {
+              "messages": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "title": "RotatorMessage",
+                  "properties": {
+                    "text": {
+                      "type": "string"
+                    },
+                    "platforms": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "weight": {
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "text"
+                  ]
+                }
+              },
+              "promo_messages": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "title": "RotatorMessage",
+                  "properties": {
+                    "text": {
+                      "type": "string"
+                    },
+                    "platforms": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "weight": {
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "text"
+                  ]
+                }
+              }
+            },
+            "required": [
+              "messages",
+              "promo_messages"
+            ]
+          },
+          "rare_message": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "emitted_at",
+          "left",
+          "right"
+        ]
+      }
+    },
+    "playout_play_random": {
+      "subject": "tripbot.{env}.playout.play.random.{platform}",
+      "transport": "core",
+      "schema": {
+        "type": "object",
+        "title": "Command",
+        "properties": {
+          "emitted_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "required": [
+          "emitted_at"
+        ]
+      }
+    },
+    "playout_play_file": {
+      "subject": "tripbot.{env}.playout.play.file.{platform}",
+      "transport": "core",
+      "schema": {
+        "type": "object",
+        "title": "PlayFile",
+        "properties": {
+          "emitted_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "file": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "emitted_at",
+          "file"
+        ]
+      }
+    },
+    "playout_play_at": {
+      "subject": "tripbot.{env}.playout.play.at.{platform}",
+      "transport": "core",
+      "schema": {
+        "type": "object",
+        "title": "PlayFileAt",
+        "properties": {
+          "emitted_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "file": {
+            "type": "string"
+          },
+          "position_ms": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "emitted_at",
+          "file"
+        ]
+      }
+    },
+    "playout_skip": {
+      "subject": "tripbot.{env}.playout.skip.{platform}",
+      "transport": "core",
+      "schema": {
+        "type": "object",
+        "title": "PlayoutSkip",
+        "properties": {
+          "emitted_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "n": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "emitted_at",
+          "n"
+        ]
+      }
+    },
+    "playout_back": {
+      "subject": "tripbot.{env}.playout.back.{platform}",
+      "transport": "core",
+      "schema": {
+        "type": "object",
+        "title": "PlayoutBack",
+        "properties": {
+          "emitted_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "n": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "emitted_at",
+          "n"
+        ]
+      }
+    },
+    "playout_seek": {
+      "subject": "tripbot.{env}.playout.seek.{platform}",
+      "transport": "core",
+      "schema": {
+        "type": "object",
+        "title": "PlayoutSeek",
+        "properties": {
+          "emitted_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "delta_ms": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "emitted_at",
+          "delta_ms"
+        ]
+      }
+    },
+    "playout_lastplayed": {
+      "subject": "tripbot.{env}.playout.lastplayed.{platform}",
+      "wildcard": "tripbot.{env}.playout.lastplayed.*",
+      "transport": "jetstream",
+      "stream": "TRIPBOT_PLAYOUT_LASTPLAYED",
+      "schema": {
+        "type": "object",
+        "title": "LastPlayed",
+        "properties": {
+          "emitted_at": {
+            "type": "string"
+          },
+          "file": {
+            "type": "string"
+          },
+          "position_ms": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "emitted_at",
+          "file"
+        ]
+      }
+    },
+    "obs_refresh": {
+      "subject": "tripbot.{env}.obs.refresh.{platform}",
+      "transport": "core",
+      "schema": {
+        "type": "object",
+        "title": "Command",
+        "properties": {
+          "emitted_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "required": [
+          "emitted_at"
+        ]
+      }
+    }
+  }
+}

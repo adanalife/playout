@@ -20,6 +20,18 @@ use crate::SharedPlayer;
 /// JetStream stream backing the lastplayed last-value cache.
 const LASTPLAYED_STREAM: &str = "TRIPBOT_PLAYOUT_LASTPLAYED";
 
+/// The command verbs this server subscribes to, each under its own platform
+/// leaf.
+const VERBS: [&str; 7] = [
+    "playlist.mode",
+    "play.random",
+    "play.file",
+    "play.at",
+    "skip",
+    "back",
+    "seek",
+];
+
 fn subject(env: &str, verb: &str) -> String {
     format!("tripbot.{env}.playout.{verb}")
 }
@@ -208,15 +220,6 @@ impl Control {
     /// publishes. The leaf keeps platforms isolated: a Twitch-triggered skip
     /// must never advance the YouTube stream sharing the env's NATS.
     pub async fn run_commands(self: Arc<Self>, player: SharedPlayer) {
-        const VERBS: [&str; 7] = [
-            "playlist.mode",
-            "play.random",
-            "play.file",
-            "play.at",
-            "skip",
-            "back",
-            "seek",
-        ];
         let base = subject(&self.env, ""); // "tripbot.<env>.playout."
         let mut subs = Vec::new();
         for verb in VERBS {
@@ -357,15 +360,48 @@ fn dispatch(player: &SharedPlayer, verb: &str, payload: &[u8]) {
 
 #[cfg(test)]
 mod tests {
-    use super::{LASTPLAYED_STREAM, dispatch, subject, verb_of};
+    use super::{LASTPLAYED_STREAM, VERBS, dispatch, subject, verb_of};
     use crate::player::Player;
 
-    /// The wire names are the contract tripbot and the console speak; they
-    /// must stay byte-exact.
+    /// The wire names are the contract tripbot and the console speak.
+    /// commands.json is tripbot's registry, synced verbatim by
+    /// `task contract:sync`: every playout command it declares must be one this
+    /// server subscribes to, spelled the way `run_commands` spells it, and the
+    /// lastplayed record must sit on the declared subject and stream.
     #[test]
     fn wire_names_match_the_contract() {
-        assert_eq!(subject("prod", "skip"), "tripbot.prod.playout.skip");
-        assert_eq!(LASTPLAYED_STREAM, "TRIPBOT_PLAYOUT_LASTPLAYED");
+        let doc: serde_json::Value =
+            serde_json::from_str(include_str!("../commands.json")).unwrap();
+        let entries = doc["subjects"].as_object().unwrap();
+        let declared = |key: &str| entries[key]["subject"].as_str().unwrap().to_string();
+        let base = subject("{env}", ""); // "tripbot.{env}.playout."
+
+        let mut commands = 0;
+        for (key, entry) in entries {
+            if !key.starts_with("playout_") || entry["transport"] != "core" {
+                continue;
+            }
+            commands += 1;
+            let verb = verb_of(entry["subject"].as_str().unwrap(), &base, "{platform}");
+            assert!(
+                verb.is_some_and(|v| VERBS.contains(&v)),
+                "{key}: nothing here subscribes to {}",
+                entry["subject"]
+            );
+        }
+        // playlist.mode is subscribed to and has no entry: nothing in tripbot
+        // publishes it, so the registry has no wire struct to declare it from.
+        assert_eq!(commands, VERBS.len() - 1);
+
+        assert_eq!(
+            format!("{}.{{platform}}", subject("{env}", "lastplayed")),
+            declared("playout_lastplayed")
+        );
+        assert_eq!(
+            format!("{}.*", subject("{env}", "lastplayed")),
+            entries["playout_lastplayed"]["wildcard"]
+        );
+        assert_eq!(LASTPLAYED_STREAM, entries["playout_lastplayed"]["stream"]);
     }
 
     #[test]
