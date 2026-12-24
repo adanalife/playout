@@ -60,8 +60,11 @@ tasks:
   # by tripbot (generated from its pkg/contract Go constants) and synced into
   # this repo. cdk8s reads playout's own Service name and HTTP port from it;
   # never hand-edit it here.
+  # commands.json, from the same package, is the NATS command registry: the
+  # subjects playout subscribes to and the lastplayed record it keeps. A unit
+  # test in src/nats.rs holds the subjects spelled there to it.
   contract:sync:
-    desc: Re-sync contract.json from the sibling tripbot checkout (the source of truth)
+    desc: Re-sync contract.json and commands.json from the sibling tripbot checkout (the source of truth)
     preconditions:
       # The copy reads the sibling's working tree, and a checkout behind
       # origin/main syncs stale content and succeeds silently. Refuse unless the
@@ -70,6 +73,7 @@ tasks:
         msg: "{{.SIBLINGS}}/tripbot pkg/contract/ differs from origin/main — pull that checkout (or push its change) first; syncing from it copies stale content"
     cmds:
       - cp {{.SIBLINGS}}/tripbot/pkg/contract/contract.json contract.json
+      - cp {{.SIBLINGS}}/tripbot/pkg/contract/commands.json commands.json
 
   # platforms.json is the fleet-wide supported-platform set, owned by
   # platform-gateway (its Go adapter registry is the source of truth) and synced

@@ -36,7 +36,7 @@ jobs:
     uses: adanalife/infra/.github/workflows/gates.yml@main
     with:
       platforms: true
-      contracts: contract.json
+      contracts: contract.json commands.json
       cdk8s: true
       # The release job is the only thing that runs the fragment-numbering
       # scripts, and it runs on main after merge, so a break there would first
