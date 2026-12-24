@@ -183,17 +183,19 @@ async fn run() -> Result<()> {
         _ = terminate.recv() => Ok(()),
         _ = tokio::signal::ctrl_c() => Ok(()),
     };
-    comp.shutdown();
     if let Err(e) = &outcome {
         error!(err = format!("{e:#}"), "compositor exiting");
         // The bus loop is still parked on a blocking thread; leave now
         // rather than wait for the runtime to join it. `exit` runs no
-        // destructors, so the error above is sent here or not at all.
+        // destructors, so the error above is sent here or not at all. The
+        // pipeline is left as it is: stopping it joins streaming threads, and
+        // one of those stalling may be the failure being reported.
         if let Some(client) = sentry::Hub::current().client() {
             client.flush(Some(std::time::Duration::from_secs(2)));
         }
         std::process::exit(1);
     }
+    comp.shutdown();
     info!("compositor stopped");
     std::process::exit(0);
 }

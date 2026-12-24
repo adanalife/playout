@@ -1,0 +1,1 @@
+A stream ingest that stays down is warned about on failures 1, 2, 4, 8, … of the streak rather than every two seconds, and a fatal compositor error is logged without first waiting on the pipeline to stop.

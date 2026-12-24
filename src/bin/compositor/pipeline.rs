@@ -23,6 +23,9 @@ use tracing::{debug, info, warn};
 /// How long a failed source or a dropped stream output waits before its next
 /// attempt.
 const RETRY: Duration = Duration::from_secs(2);
+/// A stream output that held this long was up: its next failure starts a new
+/// streak rather than extending the last one.
+const OUTPUT_HELD: Duration = Duration::from_secs(30);
 /// How long the bed may go unmetered before a zero reading is sent for it.
 const METER_GAP: Duration = Duration::from_millis(500);
 
@@ -304,6 +307,14 @@ struct Output {
     bin: gst::Element,
     queue: gst::Element,
     tee_pads: Vec<(gst::Element, gst::Pad)>,
+    attached_at: Instant,
+}
+
+/// The failure streak after an output that lasted `held` fails, given the
+/// streak before it. An ingest that stays down is retried every `RETRY` and
+/// warned about on failures 1, 2, 4, 8, … of the streak, as a source is.
+fn output_streak(prev: u32, held: Duration) -> u32 {
+    if held >= OUTPUT_HELD { 1 } else { prev + 1 }
 }
 
 struct Inner {
@@ -319,6 +330,8 @@ struct Inner {
     want_stream: bool,
     output: Option<Output>,
     output_retry_at: Option<Instant>,
+    /// Consecutive output failures, none of them after a spell up.
+    output_fails: u32,
     stream_since: Option<Instant>,
     cpu_sample: Option<(Instant, f64)>,
     fps_sample: Option<(Instant, u64)>,
@@ -486,6 +499,7 @@ impl Compositor {
             want_stream: false,
             output: None,
             output_retry_at: None,
+            output_fails: 0,
             stream_since: None,
             cpu_sample: None,
             fps_sample: None,
@@ -571,7 +585,14 @@ impl Compositor {
                     .as_ref()
                     .is_some_and(|o| src.has_as_ancestor(&o.bin))
                 {
-                    warn!(err = detail, "stream output failed");
+                    let held = inner.output.as_ref().map(|o| o.attached_at.elapsed());
+                    let streak = output_streak(inner.output_fails, held.unwrap_or_default());
+                    inner.output_fails = streak;
+                    if streak.is_power_of_two() {
+                        warn!(err = detail, streak, "stream output failed");
+                    } else {
+                        debug!(err = detail, streak, "stream output failed");
+                    }
                     self.detach_output(&mut inner);
                     if inner.want_stream {
                         inner.output_retry_at = Some(Instant::now() + RETRY);
@@ -777,6 +798,7 @@ impl Compositor {
             bin: bin.clone(),
             queue: vq.clone(),
             tee_pads: Vec::new(),
+            attached_at: Instant::now(),
         });
         let mut link = || -> Result<()> {
             // Start the branch, then feed it: a tee pad linked to a queue that
@@ -834,6 +856,7 @@ impl Compositor {
             return refuse(702, format!("{e:#}"));
         }
         inner.want_stream = true;
+        inner.output_fails = 0;
         inner.stream_since = Some(Instant::now());
         info!("stream output started");
         self.stream_event(true, "OBS_WEBSOCKET_OUTPUT_STARTED");
@@ -1092,6 +1115,14 @@ mod tests {
             "\"a\\\" ! fakesink name=\\\"x\""
         );
         assert_eq!(quoted("a\\b"), "\"a\\\\b\"");
+    }
+
+    #[test]
+    fn an_output_that_keeps_failing_extends_its_streak_until_one_holds() {
+        let quick = Duration::from_secs(1);
+        assert_eq!(output_streak(0, quick), 1);
+        assert_eq!(output_streak(6, quick), 7);
+        assert_eq!(output_streak(6, OUTPUT_HELD), 1);
     }
 
     #[test]
