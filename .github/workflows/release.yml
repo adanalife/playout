@@ -27,7 +27,6 @@ jobs:
     with:
       image: playout
       tag: ${{ inputs.tag }}
-      build-args: SHA=${{ github.sha }}
     secrets:
       DISCORD_WEBHOOK: ${{ secrets.DISCORD_WEBHOOK }}
       DISCORD_WEBHOOK_ALERTS: ${{ secrets.DISCORD_WEBHOOK_ALERTS }}
@@ -41,6 +40,5 @@ jobs:
       image: compositor
       target: compositor
       tag: ${{ inputs.tag }}
-      build-args: SHA=${{ github.sha }}
     secrets:
       DISCORD_WEBHOOK_ALERTS: ${{ secrets.DISCORD_WEBHOOK_ALERTS }}
