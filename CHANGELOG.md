@@ -2,6 +2,24 @@
 
 <!-- towncrier release notes start -->
 
+## [v1.7.1] — 2026-12-24
+
+### Fixed
+
+- A clip that failed to start on both tries is stopped, instead of running unlinked with its file open until the pod restarts. ([#305](https://github.com/adanalife/playout/pull/305))
+- The compositor restarts when its control loop stops coming round, instead of carrying on with sources and the stream output that nothing retries. ([#306](https://github.com/adanalife/playout/pull/306))
+- A stream ingest that stays down is warned about on failures 1, 2, 4, 8, … of the streak rather than every two seconds, and a fatal compositor error is logged without first waiting on the pipeline to stop. ([#307](https://github.com/adanalife/playout/pull/307))
+- The compositor's stream output queues at most half a second of raw video ahead of the encoder, where a stalled ingest could fill two seconds of it (hundreds of megabytes at 1080p60). ([#308](https://github.com/adanalife/playout/pull/308))
+- An HTTP_PORT that is not a port number ends playout with a logged error, and a failed HTTP server reaches Sentry before the process exits. ([#309](https://github.com/adanalife/playout/pull/309))
+
+### CI / Tooling
+
+- A release image re-built from its tag reports the tag's commit on `/version`, not the commit the re-build was started from. ([#310](https://github.com/adanalife/playout/pull/310))
+
+### Misc
+
+- The NATS subjects playout subscribes to are checked against tripbot's command registry, now synced here as commands.json. ([#304](https://github.com/adanalife/playout/pull/304))
+
 ## [v1.7.0] — 2026-12-24
 
 ### Added
