@@ -349,6 +349,8 @@ pub struct Compositor {
     frames: Arc<AtomicU64>,
     render_skipped: Arc<AtomicU64>,
     counters: Arc<OutputCounters>,
+    /// Times the bus loop has come round (see `run`).
+    passes: AtomicU64,
     inner: Mutex<Inner>,
 }
 
@@ -519,6 +521,7 @@ impl Compositor {
             frames,
             render_skipped,
             counters: Arc::default(),
+            passes: AtomicU64::new(0),
             inner: Mutex::new(inner),
         }))
     }
@@ -554,6 +557,12 @@ impl Compositor {
         self.frames.load(Ordering::Relaxed)
     }
 
+    /// Times the bus loop has come round: about five a second, and none while
+    /// a repair it is making (stopping a source, detaching the output) hangs.
+    pub fn passes(&self) -> u64 {
+        self.passes.load(Ordering::Relaxed)
+    }
+
     pub fn shutdown(&self) {
         self.pipeline.set_state(gst::State::Null).ok();
     }
@@ -568,6 +577,7 @@ impl Compositor {
                 self.on_message(&msg)?;
             }
             self.retry_due();
+            self.passes.fetch_add(1, Ordering::Relaxed);
         }
     }
 
@@ -1169,12 +1179,14 @@ mod tests {
                 }
             }
         };
-        // The frame watchdog reads the same idle core: its count has to climb
+        // The watchdogs read the same idle core: both counts have to climb
         // with no source and no output, or the process would be restarted.
-        while comp.frames() < 3 {
+        while comp.frames() < 3 || comp.passes() < 3 {
             assert!(
                 Instant::now() < deadline,
-                "an idle mixer produced no frames"
+                "an idle compositor stood still: {} frames, {} bus-loop passes",
+                comp.frames(),
+                comp.passes()
             );
             std::thread::sleep(Duration::from_millis(50));
         }

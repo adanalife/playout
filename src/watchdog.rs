@@ -6,7 +6,8 @@
 //!
 //! A second watchdog runs the same decision loop over the output-frame
 //! counter, for the wedge that keeps both PLAYING and the RTSP session: no
-//! frame leaves the pipeline, with or without a publish attached.
+//! frame leaves the pipeline, with or without a publish attached. Any other
+//! count that must keep climbing can be watched the same way (`run_counter`).
 
 use anyhow::{Context, Result, bail};
 use std::future::Future;
@@ -136,7 +137,7 @@ pub async fn run(
 fn advanced(last: &mut u64, now: u64) -> Result<()> {
     let prev = std::mem::replace(last, now);
     if now == prev {
-        bail!("no output frame since the last probe (count {now})");
+        bail!("no change since the last probe (count {now})");
     }
     Ok(())
 }
@@ -147,12 +148,18 @@ fn advanced(last: &mut u64, now: u64) -> Result<()> {
 /// `on_dead`. `INITIAL_DELAY` covers preroll, when the count is legitimately
 /// still 0.
 pub async fn run_frames(frames: impl Fn() -> u64, on_dead: impl Fn()) {
+    run_counter("output frames", frames, on_dead).await;
+}
+
+/// `run_frames`' loop over any counter that only stops when something is
+/// stuck; `what` names it in the log.
+pub async fn run_counter(what: &'static str, count: impl Fn() -> u64, on_dead: impl Fn()) {
     let mut last = 0u64;
     watch(
-        "output frames",
+        what,
         INITIAL_DELAY,
         INTERVAL,
-        move || std::future::ready(advanced(&mut last, frames())),
+        move || std::future::ready(advanced(&mut last, count())),
         on_dead,
     )
     .await;

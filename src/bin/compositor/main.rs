@@ -173,6 +173,15 @@ async fn run() -> Result<()> {
         move || mixed.frames(),
         || std::process::exit(1),
     ));
+    // Every repair — a source retry, the bed's loop, the stream reconnect —
+    // is made by the bus loop, and one that hangs stopping an element makes
+    // no more of them while the mixer's frames keep flowing.
+    let looped = comp.clone();
+    tokio::spawn(watchdog::run_counter(
+        "bus loop",
+        move || looped.passes(),
+        || std::process::exit(1),
+    ));
     let app = ws::router(comp.clone(), &env_or("WEBSOCKET_PASSWORD", ""));
     let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
 
