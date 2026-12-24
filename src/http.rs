@@ -234,10 +234,7 @@ async fn pipeline_dot(State(player): State<SharedPlayer>) -> impl IntoResponse {
 }
 
 pub async fn run(player: SharedPlayer) {
-    let port = std::env::var("HTTP_PORT")
-        .unwrap_or_else(|_| "8080".to_string())
-        .parse()
-        .expect("HTTP_PORT must be a number");
+    let port = std::env::var("HTTP_PORT").unwrap_or_else(|_| "8080".to_string());
 
     let app = Router::new()
         .route("/health/live", get(live))
@@ -249,15 +246,22 @@ pub async fn run(player: SharedPlayer) {
         .route("/clip/{name}", get(clip))
         .with_state(player);
 
-    let addr = SocketAddr::from(([0, 0, 0, 0], port));
     // A panic here would end only this task, leaving a process that plays on
     // with no probe or control surface able to reach it.
-    let served = match tokio::net::TcpListener::bind(addr).await {
-        Ok(listener) => axum::serve(listener, app).await,
-        Err(err) => Err(err),
+    let served = async {
+        let number: u16 = port
+            .parse()
+            .map_err(|err| std::io::Error::other(format!("HTTP_PORT is not a port: {err}")))?;
+        let addr = SocketAddr::from(([0, 0, 0, 0], number));
+        axum::serve(tokio::net::TcpListener::bind(addr).await?, app).await
     };
-    if let Err(err) = served {
-        error!(%addr, %err, "HTTP server failed; exiting");
+    if let Err(err) = served.await {
+        error!(port, %err, "HTTP server failed; exiting");
+        // `exit` runs no destructors, so the error above reaches Sentry here
+        // or not at all.
+        if let Some(client) = sentry::Hub::current().client() {
+            client.flush(Some(std::time::Duration::from_secs(2)));
+        }
         std::process::exit(1);
     }
 }
