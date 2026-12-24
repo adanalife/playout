@@ -723,11 +723,15 @@ impl Compositor {
     fn attach_output(&self, inner: &mut Inner) -> Result<()> {
         let url = stream_url(&inner.stream_server, &inner.stream_key)
             .context("no stream server and key configured")?;
-        let leaky = "leaky=downstream max-size-time=2000000000 max-size-buffers=0 max-size-bytes=0";
+        let leaky = "leaky=downstream max-size-time=2000000000 max-size-bytes=0";
+        // Raw video is megabytes a frame, so its queue is also held to half a
+        // second of frames: two seconds of 1080p60 is hundreds of megabytes.
         let desc = format!(
-            "queue name=vq {leaky} ! {encode} ! h264parse ! flvmux name=mux streamable=true \
-               ! rtmp2sink name=rtmp sync=false \
-             queue name=aq {leaky} ! audioconvert ! avenc_aac bitrate={abr} ! aacparse ! mux.",
+            "queue name=vq {leaky} max-size-buffers={vframes} ! {encode} ! h264parse \
+               ! flvmux name=mux streamable=true ! rtmp2sink name=rtmp sync=false \
+             queue name=aq {leaky} max-size-buffers=0 ! audioconvert \
+               ! avenc_aac bitrate={abr} ! aacparse ! mux.",
+            vframes = (self.cfg.fps / 2).max(1),
             encode = self.cfg.encode,
             abr = self.cfg.audio_kbps * 1000,
         );
