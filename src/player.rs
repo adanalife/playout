@@ -28,6 +28,8 @@ pub(crate) struct Clip {
     seek_pending: bool,
     /// `jump` has sent this clip the EOS that ends it.
     ending: bool,
+    /// Its start deadline passed with no decoded pad, on the second try.
+    stalled: bool,
 }
 
 /// Everything the clip-spawning path needs to hang on to. Clip bins come and
@@ -504,6 +506,7 @@ impl Player {
             start_rt: None,
             seek_pending: offset_ms > 0,
             ending: false,
+            stalled: false,
         });
         self.pipeline.add(&decode).expect("adding clip bin");
         decode.sync_state_with_parent().expect("starting clip bin");
@@ -552,6 +555,7 @@ impl Player {
             return;
         }
         if retry {
+            self.clips.lock().unwrap()[pos].stalled = true;
             gst::element_error!(
                 bin,
                 gst::StreamError::Failed,
@@ -712,6 +716,11 @@ impl Player {
             "clip failed; skipping past it"
         );
         self.discard(&failed.bin, &failed.pad);
+        // Its start deadline is the timer that reported it, so no later one
+        // is left to stop it.
+        if failed.stalled {
+            self.bury(&failed.bin);
+        }
         let next = if was_active {
             self.mark_active();
             // Preroll the promoted clip's successor, like a natural boundary.
@@ -1145,6 +1154,7 @@ mod tests {
         let msg = bus.pop_filtered(&[gst::MessageType::Error]).unwrap();
         assert!(p.on_clip_error(msg.src().unwrap()));
         assert_eq!(p.queue(), [(0, 0), (2, 0)]);
+        assert!(p.doomed.lock().unwrap().is_empty());
     }
 
     #[test]
