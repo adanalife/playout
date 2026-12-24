@@ -11,6 +11,11 @@
           "type": "generic",
           "path": "cdk8s/dist/prod-1-playout-*.k8s.yaml",
           "glob": true
+        },
+        {
+          "type": "generic",
+          "path": "cdk8s/dist/prod-1-compositor-*.k8s.yaml",
+          "glob": true
         }
       ]
     }

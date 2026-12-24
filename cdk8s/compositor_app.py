@@ -18,7 +18,7 @@ import json
 
 from config import PORTS, SERVICES, EnvConfig
 from constructs import Construct
-from playout_app import CONFIG_HASH_ANNOTATION, PART_OF, SENTRY_SECRET, _obj
+from playout_app import CONFIG_HASH_ANNOTATION, PART_OF, SENTRY_SECRET, _obj, emit_image_gate
 
 IMAGE = "ghcr.io/adanalife/compositor"
 WEBSOCKET_PORT = PORTS["obs_websocket"]  # the binary's WEBSOCKET_PORT default
@@ -106,9 +106,10 @@ class CompositorInstance(Construct):
             json.dumps(data, sort_keys=True).encode()
         ).hexdigest()[:10]
 
+        image_ref = f"{IMAGE}:{env.tag_for('compositor')}"
         container = {
             "name": "compositor",
-            "image": f"{IMAGE}:{env.tag_for('compositor')}",
+            "image": image_ref,
             "imagePullPolicy": env.pull_policy_for("compositor"),
             "securityContext": {
                 "allowPrivilegeEscalation": False,
@@ -191,6 +192,18 @@ class CompositorInstance(Construct):
                 },
             },
         )
+
+        # A release pins the new version before its image is built, and the
+        # Deployment is Recreate: a sync onto a missing tag would stop the
+        # running pod first. Hold the sync until the tag exists.
+        if env.is_pinned("compositor"):
+            emit_image_gate(
+                self,
+                name=name,
+                namespace=ns,
+                labels=labels,
+                image_ref=image_ref,
+            )
 
         _obj(
             self,

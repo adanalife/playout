@@ -9,3 +9,4 @@
 # re-synths cdk8s/dist to match. Don't hand-edit unless rolling back.
 prod-1:
   playout: "1.6.0" # x-release-please-version
+  compositor: "1.6.0" # x-release-please-version
