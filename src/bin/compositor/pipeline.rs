@@ -1164,6 +1164,7 @@ mod tests {
         let compositor = Compositor::new(Config {
             width: 320,
             height: 180,
+            vertical: false,
             fps: 30,
             audio_kbps: 64,
             mixer: "compositor".into(),
