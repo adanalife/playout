@@ -99,7 +99,7 @@ It serves the slice the fleet uses and answers anything else with
 obs-websocket's "unknown request type":
 
 | Requests | |
-|---|---|
+| --- | --- |
 | `GetStreamStatus` `StartStream` `StopStream` `SetStreamServiceSettings` | the stream output; `StreamStateChanged` events |
 | `GetStats` | frame rate, rendered and skipped frames, CPU and memory |
 | `GetInputList` `GetInputSettings` `SetInputSettings` | two inputs: `HUD` (a `url`) and `Background Audio` (`input`, `is_local_file`, `local_file`, `looping`) |
@@ -110,7 +110,7 @@ obs-websocket's "unknown request type":
 Configuration is environment variables:
 
 | Variable | Default | |
-|---|---|---|
+| --- | --- | --- |
 | `WIDTH` `HEIGHT` `FPS` | `1920` `1080` `60` | the program canvas |
 | `VERTICAL` | `false` | `true` turns the scene a quarter turn clockwise for a portrait platform: the program goes out `HEIGHT` wide and `WIDTH` tall |
 | `VIDEO_KBPS` `AUDIO_KBPS` | `6000` `160` | |
