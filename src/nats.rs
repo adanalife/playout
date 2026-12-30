@@ -200,13 +200,26 @@ impl Control {
             return None;
         }
         let js = jetstream::new(self.client.clone());
-        let stream = js.get_stream(LASTPLAYED_STREAM).await.ok()?;
+        // Each miss below cold-starts on a random clip; the line says which.
+        // A first boot has no stream or no record yet, so those two are not
+        // warnings.
+        let stream = js
+            .get_stream(LASTPLAYED_STREAM)
+            .await
+            .inspect_err(|err| info!(%err, "no lastplayed stream; not resuming"))
+            .ok()?;
         let msg = stream
             .get_last_raw_message_by_subject(&self.lastplayed_subject())
             .await
+            .inspect_err(|err| info!(%err, "no lastplayed record; not resuming"))
             .ok()?;
-        let ev: FileAt = serde_json::from_slice(&msg.payload).ok()?;
-        let index = player.find(&ev.file)?;
+        let ev: FileAt = serde_json::from_slice(&msg.payload)
+            .inspect_err(|err| warn!(%err, "lastplayed record undecodable; not resuming"))
+            .ok()?;
+        let Some(index) = player.find(&ev.file) else {
+            warn!(file = %ev.file, "lastplayed clip is not in the corpus; not resuming");
+            return None;
+        };
         info!(file = %ev.file, position_ms = ev.position_ms, "resuming");
         Some((index, ev.position_ms))
     }
