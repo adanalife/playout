@@ -443,6 +443,11 @@ async fn nats_client(port: u16) -> async_nats::Client {
 }
 
 async fn seed_lastplayed(port: u16, platform: &str, file: &str, position_ms: i64) {
+    let record = serde_json::json!({"emitted_at": "", "file": file, "position_ms": position_ms});
+    seed_lastplayed_raw(port, platform, record.to_string()).await;
+}
+
+async fn seed_lastplayed_raw(port: u16, platform: &str, record: String) {
     let js = async_nats::jetstream::new(nats_client(port).await);
     js.create_stream(async_nats::jetstream::stream::Config {
         name: LASTPLAYED_STREAM.to_string(),
@@ -452,16 +457,11 @@ async fn seed_lastplayed(port: u16, platform: &str, file: &str, position_ms: i64
     })
     .await
     .expect("creating lastplayed stream");
-    js.publish(
-        lastplayed_subject(platform),
-        serde_json::json!({"emitted_at": "", "file": file, "position_ms": position_ms})
-            .to_string()
-            .into(),
-    )
-    .await
-    .expect("seeding lastplayed")
-    .await
-    .expect("lastplayed ack");
+    js.publish(lastplayed_subject(platform), record.into())
+        .await
+        .expect("seeding lastplayed")
+        .await
+        .expect("lastplayed ack");
 }
 
 async fn read_lastplayed(port: u16, platform: &str) -> Option<(String, i64)> {
@@ -581,8 +581,8 @@ async fn cold_boot_publishes_and_serves_current() {
 }
 
 /// Resume from a pre-seeded lastplayed message — the exact scenario that
-/// wedged 0.4.0 in prod. Plus the tail-guard and missing-file fallthrough
-/// variants.
+/// wedged 0.4.0 in prod. Plus the tail-guard, missing-file and garbage-record
+/// fallthrough variants.
 #[tokio::test]
 async fn resume_from_preseeded_lastplayed() {
     serial_or_skip!();
@@ -620,6 +620,15 @@ async fn resume_from_preseeded_lastplayed() {
         let p = start_playout(corpus(), Some(nport), mport, "youtube");
         wait_ready(p.http);
         let cur = wait_current(p.http, "fallthrough clip", |c| !c.is_empty());
+        assert!(CLIPS.contains(&cur.as_str()));
+    }
+
+    // A record that is not a lastplayed event: the same clean no-resume.
+    seed_lastplayed_raw(nport, "youtube", "not json".to_string()).await;
+    {
+        let p = start_playout(corpus(), Some(nport), mport, "youtube");
+        wait_ready(p.http);
+        let cur = wait_current(p.http, "clip after a garbage record", |c| !c.is_empty());
         assert!(CLIPS.contains(&cur.as_str()));
     }
 }
