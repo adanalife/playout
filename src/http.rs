@@ -250,8 +250,8 @@ pub async fn bind() -> anyhow::Result<tokio::net::TcpListener> {
     })
 }
 
-pub async fn run(listener: tokio::net::TcpListener, player: SharedPlayer) {
-    let app = Router::new()
+fn router(player: SharedPlayer) -> Router {
+    Router::new()
         .route("/health/live", get(live))
         .route("/health/ready", get(ready))
         .route("/version", get(version))
@@ -259,7 +259,11 @@ pub async fn run(listener: tokio::net::TcpListener, player: SharedPlayer) {
         .route("/debug/pipeline", get(pipeline_dot))
         .route("/frame/{name}", get(frame))
         .route("/clip/{name}", get(clip))
-        .with_state(player);
+        .with_state(player)
+}
+
+pub async fn run(listener: tokio::net::TcpListener, player: SharedPlayer) {
+    let app = router(player);
 
     // A panic here would end only this task, leaving a process that plays on
     // with no probe or control surface able to reach it.
@@ -287,6 +291,63 @@ mod tests {
         assert_eq!(started.elapsed(), crate::frame::BUDGET);
         drop(held);
         assert!(grab_slot(&ONE).await.is_some());
+    }
+
+    /// GET `path` through the router: status, cache header, body.
+    async fn get_route(player: &SharedPlayer, path: &str) -> (StatusCode, Option<String>, String) {
+        let req = Request::builder()
+            .uri(path)
+            .body(axum::body::Body::empty())
+            .unwrap();
+        let resp = router(player.clone()).oneshot(req).await.unwrap();
+        let cache = resp
+            .headers()
+            .get(header::CACHE_CONTROL)
+            .map(|v| v.to_str().unwrap().to_string());
+        let status = resp.status();
+        let body = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        (status, cache, String::from_utf8(body.to_vec()).unwrap())
+    }
+
+    #[tokio::test]
+    async fn routes_answer_for_a_player_that_is_not_playing() {
+        let player = crate::player::Player::idle(&["s1", "s1"], &["s1"]);
+
+        // tripbot reads this body verbatim: empty when idle, then the bare
+        // basename with no path and no newline.
+        let (status, _, body) = get_route(&player, "/playout/current").await;
+        assert_eq!((status, body.as_str()), (StatusCode::OK, ""));
+        player.spawn(1, 0);
+        let (_, _, body) = get_route(&player, "/playout/current").await;
+        assert_eq!(body, "clip_1.mp4");
+
+        // Liveness answers whatever the pipeline is doing; readiness names
+        // the state that keeps the pod out of rotation.
+        let (status, _, body) = get_route(&player, "/health/live").await;
+        assert_eq!((status, body.as_str()), (StatusCode::OK, "OK"));
+        let (status, _, body) = get_route(&player, "/health/ready").await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(body, "pipeline not playing (state Null)");
+
+        // A name outside the playlist is refused before any file is opened,
+        // and a refusal is never cached the way a picture is.
+        for path in [
+            "/frame/nope.mp4",
+            "/clip/nope.mp4",
+            "/frame/..%2Fclip_0.mp4",
+        ] {
+            let (status, cache, body) = get_route(&player, path).await;
+            assert_eq!(
+                (status, body.as_str()),
+                (StatusCode::NOT_FOUND, "no such clip"),
+                "{path}"
+            );
+            assert_eq!(cache, None, "{path}");
+        }
+        let (status, _, _) = get_route(&player, "/nope").await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
     }
 
     #[test]
