@@ -2,6 +2,18 @@
 
 <!-- towncrier release notes start -->
 
+## [v1.7.2] — 2026-12-30
+
+### Fixed
+
+- A taken HTTP port now ends playout with exit code 1 before GStreamer starts, instead of sometimes aborting (SIGABRT) inside GLib on the way out. ([#316](https://github.com/adanalife/playout/pull/316))
+- A boot that cannot resume now logs why: no lastplayed stream or record, an undecodable record, or a clip that is no longer in the corpus. ([#318](https://github.com/adanalife/playout/pull/318))
+
+### Misc
+
+- Re-sync the generated contracts with their owners' main: commands.json. ([#312](https://github.com/adanalife/playout/pull/312), [#313](https://github.com/adanalife/playout/pull/313))
+- The no-NATS behavior test reports the readiness body and the pipeline graph when it times out. ([#317](https://github.com/adanalife/playout/pull/317))
+
 ## [v1.7.1] — 2026-12-24
 
 ### Fixed
