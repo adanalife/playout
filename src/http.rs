@@ -233,9 +233,24 @@ async fn pipeline_dot(State(player): State<SharedPlayer>) -> impl IntoResponse {
     )
 }
 
-pub async fn run(player: SharedPlayer) {
+/// Binds the HTTP port. Called before GStreamer starts, so a taken port ends
+/// the process by returning from `main`: an `exit` beside live GStreamer
+/// threads can abort inside GLib instead of returning its code.
+pub async fn bind() -> anyhow::Result<tokio::net::TcpListener> {
     let port = std::env::var("HTTP_PORT").unwrap_or_else(|_| "8080".to_string());
+    let bound = async {
+        let number: u16 = port
+            .parse()
+            .map_err(|err| std::io::Error::other(format!("HTTP_PORT is not a port: {err}")))?;
+        tokio::net::TcpListener::bind(SocketAddr::from(([0, 0, 0, 0], number))).await
+    };
+    bound.await.map_err(|err| {
+        error!(port, %err, "HTTP port did not bind; exiting");
+        anyhow::Error::new(err).context(format!("binding HTTP port {port}"))
+    })
+}
 
+pub async fn run(listener: tokio::net::TcpListener, player: SharedPlayer) {
     let app = Router::new()
         .route("/health/live", get(live))
         .route("/health/ready", get(ready))
@@ -248,15 +263,8 @@ pub async fn run(player: SharedPlayer) {
 
     // A panic here would end only this task, leaving a process that plays on
     // with no probe or control surface able to reach it.
-    let served = async {
-        let number: u16 = port
-            .parse()
-            .map_err(|err| std::io::Error::other(format!("HTTP_PORT is not a port: {err}")))?;
-        let addr = SocketAddr::from(([0, 0, 0, 0], number));
-        axum::serve(tokio::net::TcpListener::bind(addr).await?, app).await
-    };
-    if let Err(err) = served.await {
-        error!(port, %err, "HTTP server failed; exiting");
+    if let Err(err) = axum::serve(listener, app).await {
+        error!(%err, "HTTP server failed; exiting");
         // `exit` runs no destructors, so the error above reaches Sentry here
         // or not at all.
         if let Some(client) = sentry::Hub::current().client() {

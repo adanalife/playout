@@ -251,6 +251,8 @@ async fn run(platform: String, deployment_env: String) -> Result<()> {
     let passthrough = encoder_name == "passthrough";
     let (publish, window) = tee_branches(&output, passthrough)?;
 
+    let http_listener = http::bind().await?;
+
     gst::init()?;
     let pipeline = gst::Pipeline::new();
 
@@ -388,7 +390,7 @@ async fn run(platform: String, deployment_env: String) -> Result<()> {
     player.spawn(player.next_after(first), 0);
 
     telemetry::spawn_recorder(player.clone());
-    tokio::spawn(http::run(player.clone()));
+    tokio::spawn(http::run(http_listener, player.clone()));
     if let Some(control) = control {
         tokio::spawn(control.clone().run_commands(player.clone()));
         tokio::spawn(control.run_ticker(player.clone(), Duration::from_secs(5)));
