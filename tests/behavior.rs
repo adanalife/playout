@@ -389,7 +389,11 @@ fn wait_for<T>(what: &str, timeout: Duration, mut probe: impl FnMut() -> Option<
 /// itself: the readiness body and the pipeline graph, which names the element
 /// that never left its state.
 fn wait_ready(port: u16) {
-    let deadline = Instant::now() + Duration::from_secs(30);
+    wait_ready_within(port, Duration::from_secs(30));
+}
+
+fn wait_ready_within(port: u16, timeout: Duration) {
+    let deadline = Instant::now() + timeout;
     while !matches!(http_get(port, "/health/ready"), Some((200, _))) {
         if Instant::now() >= deadline {
             let text = |path| match http_get(port, path) {
@@ -397,7 +401,7 @@ fn wait_ready(port: u16) {
                 None => "no answer".to_string(),
             };
             panic!(
-                "timed out after 30s waiting for readiness\n/health/ready: {}\n/debug/pipeline: {}",
+                "timed out after {timeout:?} waiting for readiness\n/health/ready: {}\n/debug/pipeline: {}",
                 text("/health/ready"),
                 text("/debug/pipeline")
             );
@@ -960,11 +964,7 @@ async fn no_nats_still_plays_the_corpus() {
     // to that: neither the stream-ensure nor the resume read may add a blocking
     // timeout of its own on this path, and a budget with room for two more
     // would let that regress silently into 30s of dead air per restart.
-    wait_for(
-        "readiness with no control plane",
-        Duration::from_secs(20),
-        || matches!(http_get(p.http, "/health/ready"), Some((200, _))).then_some(()),
-    );
+    wait_ready_within(p.http, Duration::from_secs(20));
 
     wait_all_clips_seen(p.http, "clips to advance with no control plane");
     wait_for(
