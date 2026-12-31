@@ -21,6 +21,7 @@ use tokio::sync::broadcast;
 use tracing::{debug, info, warn};
 
 use crate::dynamics::{CHANNELS, Dynamics, RATE};
+use crate::{otlp, telemetry};
 
 /// How long a failed source or a dropped stream output waits before its next
 /// attempt.
@@ -224,9 +225,11 @@ impl Slot {
         let (drains, end) = (self.from_zero, AtomicU64::new(0));
         let probed = gst::PadProbeType::BUFFER | gst::PadProbeType::EVENT_DOWNSTREAM;
         let (name, fails) = (self.name, self.fails.clone());
+        let labels = telemetry::input_attrs(name);
         out.add_probe(probed, move |pad, info| {
             match &info.data {
                 Some(gst::PadProbeData::Buffer(buf)) => {
+                    telemetry::INPUT_BUFFERS.add(1, &labels);
                     let streak = fails.swap(0, Ordering::Relaxed);
                     if streak > 0 {
                         info!(input = name, streak, "source recovered");
@@ -303,6 +306,7 @@ impl Slot {
     /// down is retried every `RETRY` but warned about only on failures 1, 2,
     /// 4, 8, … of the streak, so a day of outage is a dozen lines, not 43,000.
     fn fail(&mut self, err: &str) {
+        telemetry::INPUT_FAILURES.add(1, &telemetry::input_attrs(self.name));
         let streak = self.fails.fetch_add(1, Ordering::Relaxed) + 1;
         if streak.is_power_of_two() {
             warn!(input = self.name, err, streak, "source failed");
@@ -495,6 +499,7 @@ impl Compositor {
             .context("mixer has no src pad")?
             .add_probe(gst::PadProbeType::BUFFER, move |_, info| {
                 counted.fetch_add(1, Ordering::Relaxed);
+                telemetry::FRAMES.add(1, otlp::attrs());
                 if let Some(gst::PadProbeData::Buffer(buf)) = &info.data
                     && let Some(pts) = buf.pts().map(gst::ClockTime::nseconds)
                 {
@@ -631,6 +636,7 @@ impl Compositor {
                     let held = inner.output.as_ref().map(|o| o.attached_at.elapsed());
                     let streak = output_streak(inner.output_fails, held.unwrap_or_default());
                     inner.output_fails = streak;
+                    telemetry::OUTPUT_FAILURES.add(1, otlp::attrs());
                     if streak.is_power_of_two() {
                         warn!(err = detail, streak, "stream output failed");
                     } else {

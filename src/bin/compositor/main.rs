@@ -4,7 +4,10 @@
 //! clients that drive OBS drive this.
 
 mod dynamics;
+#[path = "../../otlp.rs"]
+mod otlp;
 mod pipeline;
+mod telemetry;
 // playout's module, shared for its frame watchdog; the RTSP publish probe
 // beside it has no use here.
 #[allow(dead_code)]
@@ -124,11 +127,11 @@ fn main() -> Result<()> {
     });
     let platform = env_or("STREAM_PLATFORM", "unknown");
     sentry::configure_scope(|scope| scope.set_tag("platform", &platform));
-    run()
+    run(&platform)
 }
 
 #[tokio::main]
-async fn run() -> Result<()> {
+async fn run(platform: &str) -> Result<()> {
     use sentry_tracing::{BreadcrumbLayer, ErrorLayer};
     use tracing::Level;
     use tracing_subscriber::Layer;
@@ -149,6 +152,14 @@ async fn run() -> Result<()> {
         .with(ErrorLayer::new().with_filter(LevelFilter::ERROR))
         .init();
     gst::init().context("initializing GStreamer")?;
+
+    // Ahead of the pipeline: a counter first used before this is set up would
+    // stay unexported.
+    let _meters = otlp::init(
+        "compositor",
+        platform,
+        &env_or("DEPLOYMENT_ENVIRONMENT", "development"),
+    );
 
     let cfg = config()?;
     let websocket_port: u16 = env_num("WEBSOCKET_PORT", 4455)?;

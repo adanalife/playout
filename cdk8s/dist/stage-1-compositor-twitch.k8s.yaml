@@ -18,6 +18,7 @@ data:
   WEBSOCKET_PASSWORD: adanalife
   STREAM_PLATFORM: twitch
   DEPLOYMENT_ENVIRONMENT: stage-1
+  OTEL_EXPORTER_OTLP_ENDPOINT: http://k8s-monitoring-alloy-receiver.monitoring.svc:4318
   STREAM_SERVER: rtmp://live.twitch.tv/app
 ---
 apiVersion: apps/v1
@@ -45,7 +46,7 @@ spec:
         app.kubernetes.io/instance: compositor-twitch
         app.kubernetes.io/part-of: tripbot
       annotations:
-        adanalife.dev/config-hash: d5916ed103
+        adanalife.dev/config-hash: 3cc0fa9d25
     spec:
       securityContext:
         seccompProfile:

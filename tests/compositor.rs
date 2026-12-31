@@ -7,10 +7,11 @@
 //! without them, unless `PLAYOUT_TOOLS_REQUIRED` says the environment
 //! installed them on purpose — the same contract as the playout harness.
 
-use std::io::{Read, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use base64::Engine;
@@ -131,6 +132,40 @@ fn describe_ok(rtsp_url: &str) -> bool {
     let mut buf = [0u8; 256];
     let n = conn.read(&mut buf).unwrap_or(0);
     String::from_utf8_lossy(&buf[..n]).starts_with("RTSP/1.0 200")
+}
+
+/// An OTLP collector that keeps the newest push. The names and attribute
+/// values asserted on are plain strings inside the protobuf body.
+fn start_collector() -> (u16, Arc<Mutex<Vec<u8>>>) {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let newest = Arc::new(Mutex::new(Vec::new()));
+    let kept = newest.clone();
+    std::thread::spawn(move || {
+        for conn in listener.incoming() {
+            let mut conn = BufReader::new(conn.unwrap());
+            let mut length = 0;
+            loop {
+                let mut line = String::new();
+                if conn.read_line(&mut line).unwrap_or(0) <= 2 {
+                    break;
+                }
+                if let Some((name, value)) = line.split_once(':')
+                    && name.eq_ignore_ascii_case("content-length")
+                {
+                    length = value.trim().parse().unwrap();
+                }
+            }
+            let mut body = vec![0; length];
+            if conn.read_exact(&mut body).is_ok() {
+                *kept.lock().unwrap() = body;
+            }
+            conn.get_mut()
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                .ok();
+        }
+    });
+    (port, newest)
 }
 
 type Socket =
@@ -336,6 +371,7 @@ async fn composites_streams_and_answers_the_obs_websocket_slice() {
         describe_ok(&dashcam_url).then_some(())
     });
 
+    let (otlp_port, pushed) = start_collector();
     let (ws_port, http_port) = (free_port(), free_port());
     let _compositor = Proc(
         Command::new(env!("CARGO_BIN_EXE_compositor"))
@@ -352,6 +388,12 @@ async fn composites_streams_and_answers_the_obs_websocket_slice() {
             .env("WEBSOCKET_PASSWORD", PASSWORD)
             .env("WEBSOCKET_PORT", ws_port.to_string())
             .env("HTTP_PORT", http_port.to_string())
+            .env("STREAM_PLATFORM", "harness")
+            .env(
+                "OTEL_EXPORTER_OTLP_ENDPOINT",
+                format!("http://127.0.0.1:{otlp_port}"),
+            )
+            .env("OTEL_METRIC_EXPORT_INTERVAL", "1000")
             .spawn()
             .expect("spawning the compositor"),
     );
@@ -480,6 +522,21 @@ async fn composites_streams_and_answers_the_obs_websocket_slice() {
         stats["activeFps"].as_f64().unwrap() > 5.0,
         "the mixer keeps time: {stats}"
     );
+
+    // The metrics: the mixer's frames and both live inputs' buffers, labeled.
+    wait_for("the metrics push", Duration::from_secs(15), || {
+        let body = pushed.lock().unwrap();
+        [
+            "compositor_frames_total",
+            "compositor_input_buffers_total",
+            "Dashcam",
+            BED,
+            "harness",
+        ]
+        .iter()
+        .all(|want| body.windows(want.len()).any(|w| w == want.as_bytes()))
+        .then_some(())
+    });
 
     // The console's client library speaks the MessagePack encoding.
     let mut packed = Client::connect_as(ws_port, PASSWORD, 0, true)

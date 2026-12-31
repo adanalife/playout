@@ -53,6 +53,12 @@ PARKED_DIRS = [f"{PARKED_MOUNT}/{c}/clips" for c in PARKED_CORPORA] + [
 SENTRY_SM_KEY = "/k8s/sentry-playout"
 SENTRY_SECRET = "sentry-playout"
 
+# The in-cluster Alloy OTLP collector, which fans app metrics out to
+# VictoriaMetrics and to Grafana Cloud (it holds the cloud credential, so the
+# pods carry none). The binaries append /v1/metrics and gate telemetry off when
+# this is unset.
+OTLP_ENDPOINT = "http://k8s-monitoring-alloy-receiver.monitoring.svc:4318"
+
 
 def emit_sentry(scope: Construct, env: EnvConfig) -> None:
     """Per-namespace Sentry DSN secret, shared by every playout instance in
@@ -235,13 +241,7 @@ class PlayoutInstance(Construct):
             # playout's series match the shared dashboards' env filter, distinct
             # from ENV, which is the NATS subject env (production / staging).
             "DEPLOYMENT_ENVIRONMENT": env.namespace,
-            # The in-cluster Alloy OTLP collector, which fans app metrics out
-            # to VictoriaMetrics and to Grafana Cloud (it holds the cloud
-            # credential, so the pods carry none). The binary appends
-            # /v1/metrics and gates telemetry off when this is unset.
-            "OTEL_EXPORTER_OTLP_ENDPOINT": (
-                "http://k8s-monitoring-alloy-receiver.monitoring.svc:4318"
-            ),
+            "OTEL_EXPORTER_OTLP_ENDPOINT": OTLP_ENDPOINT,
         }
         cm_name = f"{name}-config"
         _obj(
