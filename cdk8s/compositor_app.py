@@ -66,12 +66,25 @@ class CompositorInstance(Construct):
             "app.kubernetes.io/part-of": PART_OF,
         }
 
+        width, height, fps, kbps = env.compositor_program
         data = {
-            # The software path's measured budget: most of one core at 720p30.
-            "WIDTH": "1280",
-            "HEIGHT": "720",
-            "FPS": "30",
-            "VIDEO_KBPS": "3000",
+            "WIDTH": str(width),
+            "HEIGHT": str(height),
+            "FPS": str(fps),
+            "VIDEO_KBPS": str(kbps),
+            # The binary's default encoder is x264 on the CPU. On the iGPU the
+            # same settings go to the VA encoder: constant bitrate, a 2s GOP,
+            # no B-frames (as the software path's zerolatency tune).
+            **(
+                {
+                    "COMPOSITOR_ENCODE": (
+                        f"videoconvert ! vah264enc bitrate={kbps} "
+                        f"rate-control=cbr key-int-max={fps * 2} b-frames=0"
+                    )
+                }
+                if env.compositor_gpu
+                else {}
+            ),
             "DASHCAM_RTSP_URL": (
                 f"rtsp://{SERVICES[f'mediamtx_{platform}']}:"
                 f"{PORTS['mediamtx_rtsp']}/dashcam"
@@ -106,6 +119,7 @@ class CompositorInstance(Construct):
             json.dumps(data, sort_keys=True).encode()
         ).hexdigest()[:10]
 
+        gpu = {"gpu.intel.com/i915": "1"} if env.compositor_gpu else {}
         image_ref = f"{IMAGE}:{env.tag_for('compositor')}"
         container = {
             "name": "compositor",
@@ -130,8 +144,8 @@ class CompositorInstance(Construct):
             # shortcut: the memory figures are OBS's stage request and a guess
             # at a ceiling, upgrade them from the first day's measured RSS.
             "resources": {
-                "requests": {"cpu": env.cpu_request, "memory": "512Mi"},
-                "limits": {"memory": "2Gi"},
+                "requests": {"cpu": env.cpu_request, "memory": "512Mi", **gpu},
+                "limits": {"memory": "4Gi", **gpu},
             },
             "ports": [
                 {"name": "websocket", "containerPort": WEBSOCKET_PORT},

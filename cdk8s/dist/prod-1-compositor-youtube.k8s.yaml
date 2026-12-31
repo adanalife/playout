@@ -9,10 +9,11 @@ metadata:
   name: compositor-youtube-config
   namespace: prod-1
 data:
-  WIDTH: "1280"
-  HEIGHT: "720"
-  FPS: "30"
-  VIDEO_KBPS: "3000"
+  WIDTH: "1920"
+  HEIGHT: "1080"
+  FPS: "60"
+  VIDEO_KBPS: "6800"
+  COMPOSITOR_ENCODE: videoconvert ! vah264enc bitrate=6800 rate-control=cbr key-int-max=120 b-frames=0
   DASHCAM_RTSP_URL: rtsp://mediamtx-youtube:8554/dashcam
   HUD_URL: http://onscreens-youtube:8080/onscreens/render/hud
   WEBSOCKET_PASSWORD: adanalife
@@ -45,7 +46,7 @@ spec:
         app.kubernetes.io/instance: compositor-youtube
         app.kubernetes.io/part-of: tripbot
       annotations:
-        adanalife.dev/config-hash: cb5c707724
+        adanalife.dev/config-hash: 5f1db297e6
     spec:
       securityContext:
         seccompProfile:
@@ -79,8 +80,10 @@ spec:
             requests:
               cpu: 200m
               memory: 512Mi
+              gpu.intel.com/i915: "1"
             limits:
-              memory: 2Gi
+              memory: 4Gi
+              gpu.intel.com/i915: "1"
           ports:
             - name: websocket
               containerPort: 4455

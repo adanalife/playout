@@ -85,6 +85,12 @@ class EnvConfig:
     # Platforms that also get a compositor instance (the program mix that
     # pushes to the platform's ingest), born parked beside the platform's OBS.
     compositor_platforms: tuple[str, ...] = ()
+    # The compositor's program: width, height, fps and video kbps. The default
+    # is what the software encoder holds on about one core.
+    compositor_program: tuple[int, int, int, int] = (1280, 720, 30, 3000)
+    # Encode on the iGPU (claims gpu.intel.com/i915); decode and mixing stay
+    # on the CPU.
+    compositor_gpu: bool = False
 
     def tag_for(self, component: str) -> str:
         """Pinned release tag from versions.yaml when present, else the floating tag."""
@@ -125,6 +131,9 @@ ENVS: dict[str, EnvConfig] = {
         # (2026-07-14 youtube A/B, 2026-07-15 twitch runaway).
         encoder="passthrough",
         compositor_platforms=("youtube",),
+        # What obs-youtube sends, at the 1080p60 bitrate YouTube recommends.
+        compositor_program=(1920, 1080, 60, 6800),
+        compositor_gpu=True,
     ),
     "stage-1": EnvConfig(
         name="stage-1",
