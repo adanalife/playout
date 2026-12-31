@@ -59,7 +59,7 @@ spec:
       priorityClassName: prod-stream
       containers:
         - name: compositor
-          image: ghcr.io/adanalife/compositor:1.8.0 # x-release-please-version
+          image: ghcr.io/adanalife/compositor:1.9.0 # x-release-please-version
           imagePullPolicy: IfNotPresent
           securityContext:
             allowPrivilegeEscalation: false
@@ -147,7 +147,7 @@ spec:
           image: gcr.io/go-containerregistry/crane:v0.21.7
           args:
             - manifest
-            - ghcr.io/adanalife/compositor:1.8.0 # x-release-please-version
+            - ghcr.io/adanalife/compositor:1.9.0 # x-release-please-version
           securityContext:
             allowPrivilegeEscalation: false
             capabilities:
