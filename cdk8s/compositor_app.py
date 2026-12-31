@@ -72,18 +72,21 @@ class CompositorInstance(Construct):
             "HEIGHT": str(height),
             "FPS": str(fps),
             "VIDEO_KBPS": str(kbps),
-            # The binary's default encoder is x264 on the CPU. On the iGPU the
-            # same settings go to the VA encoder: constant bitrate, a 2s GOP,
-            # no B-frames (as the software path's zerolatency tune). The
-            # low-power encoder is the fixed-function one: it runs on the
-            # video engine alone, where vah264enc also takes render-engine
-            # time, the engine the node's streams compete for.
+            # The binary's defaults are software elements. On the iGPU all
+            # three stages are VA ones and a frame stays in GPU memory from
+            # the decoder to the encoder. The encoder keeps the software
+            # path's settings: constant bitrate, a 2s GOP, no B-frames. It is
+            # the low-power (fixed-function) one, which runs on the video
+            # engine alone; vah264enc also takes render-engine time, the
+            # engine the node's streams compete for.
             **(
                 {
+                    "COMPOSITOR_DECODE": "vah264dec",
+                    "COMPOSITOR_MIXER": "vacompositor",
                     "COMPOSITOR_ENCODE": (
-                        f"videoconvert ! vah264lpenc bitrate={kbps} "
+                        f"vah264lpenc bitrate={kbps} "
                         f"rate-control=cbr key-int-max={fps * 2} b-frames=0"
-                    )
+                    ),
                 }
                 if env.compositor_gpu
                 else {}

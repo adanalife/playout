@@ -13,7 +13,9 @@ data:
   HEIGHT: "1080"
   FPS: "60"
   VIDEO_KBPS: "6800"
-  COMPOSITOR_ENCODE: videoconvert ! vah264lpenc bitrate=6800 rate-control=cbr key-int-max=120 b-frames=0
+  COMPOSITOR_DECODE: vah264dec
+  COMPOSITOR_MIXER: vacompositor
+  COMPOSITOR_ENCODE: vah264lpenc bitrate=6800 rate-control=cbr key-int-max=120 b-frames=0
   DASHCAM_RTSP_URL: rtsp://mediamtx-youtube:8554/dashcam
   HUD_URL: http://onscreens-youtube:8080/onscreens/render/hud
   WEBSOCKET_PASSWORD: adanalife
@@ -46,7 +48,7 @@ spec:
         app.kubernetes.io/instance: compositor-youtube
         app.kubernetes.io/part-of: tripbot
       annotations:
-        adanalife.dev/config-hash: 494874591c
+        adanalife.dev/config-hash: b9a08708eb
     spec:
       securityContext:
         seccompProfile:
