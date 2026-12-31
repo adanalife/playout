@@ -3,6 +3,7 @@
 //! platform's RTMP ingest. Controlled over the obs-websocket protocol, so the
 //! clients that drive OBS drive this.
 
+mod dynamics;
 mod pipeline;
 // playout's module, shared for its frame watchdog; the RTSP publish probe
 // beside it has no use here.

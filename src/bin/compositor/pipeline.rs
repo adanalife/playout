@@ -20,6 +20,8 @@ use serde_json::{Map, Value, json};
 use tokio::sync::broadcast;
 use tracing::{debug, info, warn};
 
+use crate::dynamics::{CHANNELS, Dynamics, RATE};
+
 /// How long a failed source or a dropped stream output waits before its next
 /// attempt.
 const RETRY: Duration = Duration::from_secs(2);
@@ -107,6 +109,9 @@ struct Slot {
     retry_at: Option<Instant>,
     /// Failures in a row; the source's first buffer clears it.
     fails: Arc<AtomicU32>,
+    /// Applied ahead of a source's `fader`. Kept across sources, so a loop
+    /// point does not restart the envelope.
+    dynamics: Arc<Mutex<Dynamics>>,
     media_state: &'static str,
 }
 
@@ -123,6 +128,7 @@ impl Slot {
             tail_end: None,
             retry_at: None,
             fails: Arc::default(),
+            dynamics: Arc::default(),
             media_state: "OBS_MEDIA_STATE_NONE",
         }
     }
@@ -194,6 +200,20 @@ impl Slot {
             .by_name("out")
             .and_then(|out| out.static_pad("src"))
             .with_context(|| format!("{} has no output pad", self.name))?;
+        if let Some(pad) = parsed
+            .by_name("fader")
+            .and_then(|fader| fader.static_pad("sink"))
+        {
+            let dynamics = self.dynamics.clone();
+            pad.add_probe(gst::PadProbeType::BUFFER, move |_, info| {
+                if let Some(gst::PadProbeData::Buffer(buf)) = &mut info.data
+                    && let Ok(mut audio) = buf.make_mut().map_writable()
+                {
+                    dynamics.lock().unwrap().process(&mut audio);
+                }
+                gst::PadProbeReturn::Ok
+            });
+        }
         // The bus loop decides whether a source that ends loops, ends or is
         // replaced, so end of stream is reported there along with the running
         // time the last buffer ended at. A source that starts from zero is a
@@ -1036,7 +1056,9 @@ fn bed_desc(settings: &Map<String, Value>, volume: f64) -> Option<String> {
     let uri = media_uri(settings)?;
     // The meter sits after the fader, so it reads what the stream carries.
     Some(format!(
-        "uridecodebin3 uri={} ! audioconvert ! audioresample ! volume volume={volume} \
+        "uridecodebin3 uri={} ! audioconvert ! audioresample \
+           ! audio/x-raw,format=F32LE,layout=interleaved,rate={RATE},channels={CHANNELS} \
+           ! volume name=fader volume={volume} \
            ! level interval=50000000 post-messages=true ! queue name=out",
         quoted(&uri)
     ))
@@ -1396,6 +1418,7 @@ mod tests {
                 gst::PadProbeReturn::Ok
             },
         );
+        let mut events = compositor.events.subscribe();
         let running = compositor.clone();
         std::thread::spawn(move || running.run());
         compositor.play().unwrap();
@@ -1415,6 +1438,20 @@ mod tests {
         };
         compositor.shutdown();
         std::fs::remove_file(&tone).ok();
+
+        // The tone is at -12.2 dB and settles at -15.1 through the 2:1
+        // compressor; the meter reads every 50 ms, after the fader.
+        let mut settled = 0;
+        loop {
+            let ev = match events.try_recv() {
+                Ok(ev) => ev,
+                Err(broadcast::error::TryRecvError::Lagged(_)) => continue,
+                Err(_) => break,
+            };
+            let rms = ev.data["inputs"][0]["inputLevelsMul"][0][0].as_f64();
+            settled += usize::from(rms.is_some_and(|rms| (0.170..0.182).contains(&rms)));
+        }
+        assert!(settled >= 8, "{settled} readings at the compressed level");
 
         // Run lengths, in 10 ms windows.
         let mut runs: Vec<(bool, usize)> = Vec::new();
