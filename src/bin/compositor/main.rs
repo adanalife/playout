@@ -84,6 +84,17 @@ fn config() -> Result<Config> {
     })
 }
 
+/// Leave with a failure, once the error just logged has reached Sentry:
+/// `exit` runs no destructors, so it is sent here or not at all. The pipeline
+/// is left as it is: stopping it joins streaming threads, and one of those
+/// stalling may be the failure being reported.
+fn die() {
+    if let Some(client) = sentry::Hub::current().client() {
+        client.flush(Some(std::time::Duration::from_secs(2)));
+    }
+    std::process::exit(1);
+}
+
 async fn listen(port: u16, app: axum::Router) -> Result<()> {
     let listener = tokio::net::TcpListener::bind(("0.0.0.0", port))
         .await
@@ -170,10 +181,7 @@ async fn run() -> Result<()> {
     // control socket answering, so liveness stays 200 over a frozen picture.
     // Exit outright: a teardown would join the streaming thread that stalled.
     let mixed = comp.clone();
-    tokio::spawn(watchdog::run_frames(
-        move || mixed.frames(),
-        || std::process::exit(1),
-    ));
+    tokio::spawn(watchdog::run_frames(move || mixed.frames(), die));
     // Every repair — a source retry, the bed's loop, the stream reconnect —
     // is made by the bus loop, and one that hangs stopping an element makes
     // no more of them while the mixer's frames keep flowing.
@@ -181,7 +189,7 @@ async fn run() -> Result<()> {
     tokio::spawn(watchdog::run_counter(
         "bus loop",
         move || looped.passes(),
-        || std::process::exit(1),
+        die,
     ));
     let app = ws::router(comp.clone(), &env_or("WEBSOCKET_PASSWORD", ""));
     let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
@@ -196,14 +204,8 @@ async fn run() -> Result<()> {
     if let Err(e) = &outcome {
         error!(err = format!("{e:#}"), "compositor exiting");
         // The bus loop is still parked on a blocking thread; leave now
-        // rather than wait for the runtime to join it. `exit` runs no
-        // destructors, so the error above is sent here or not at all. The
-        // pipeline is left as it is: stopping it joins streaming threads, and
-        // one of those stalling may be the failure being reported.
-        if let Some(client) = sentry::Hub::current().client() {
-            client.flush(Some(std::time::Duration::from_secs(2)));
-        }
-        std::process::exit(1);
+        // rather than wait for the runtime to join it.
+        die();
     }
     comp.shutdown();
     info!("compositor stopped");
