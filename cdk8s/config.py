@@ -124,6 +124,7 @@ ENVS: dict[str, EnvConfig] = {
         # disqualified here: it can't hold 1080p60 realtime on this box
         # (2026-07-14 youtube A/B, 2026-07-15 twitch runaway).
         encoder="passthrough",
+        compositor_platforms=("youtube",),
     ),
     "stage-1": EnvConfig(
         name="stage-1",
