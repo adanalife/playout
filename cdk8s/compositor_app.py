@@ -74,11 +74,14 @@ class CompositorInstance(Construct):
             "VIDEO_KBPS": str(kbps),
             # The binary's default encoder is x264 on the CPU. On the iGPU the
             # same settings go to the VA encoder: constant bitrate, a 2s GOP,
-            # no B-frames (as the software path's zerolatency tune).
+            # no B-frames (as the software path's zerolatency tune). The
+            # low-power encoder is the fixed-function one: it runs on the
+            # video engine alone, where vah264enc also takes render-engine
+            # time, the engine the node's streams compete for.
             **(
                 {
                     "COMPOSITOR_ENCODE": (
-                        f"videoconvert ! vah264enc bitrate={kbps} "
+                        f"videoconvert ! vah264lpenc bitrate={kbps} "
                         f"rate-control=cbr key-int-max={fps * 2} b-frames=0"
                     )
                 }
