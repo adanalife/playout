@@ -88,8 +88,7 @@ class EnvConfig:
     # The compositor's program: width, height, fps and video kbps. The default
     # is what the software encoder holds on about one core.
     compositor_program: tuple[int, int, int, int] = (1280, 720, 30, 3000)
-    # Encode on the iGPU (claims gpu.intel.com/i915); decode and mixing stay
-    # on the CPU.
+    # Decode, mix and encode on the iGPU (claims gpu.intel.com/i915).
     compositor_gpu: bool = False
 
     def tag_for(self, component: str) -> str:

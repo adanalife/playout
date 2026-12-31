@@ -408,23 +408,36 @@ fn db_to_mul(db: f64) -> f64 {
 impl Compositor {
     pub fn new(cfg: Config) -> Result<Arc<Self>> {
         let (w, h, fps) = (cfg.width, cfg.height, cfg.fps);
-        // shortcut: videoflip turns frames on the CPU; a VA mixer wants
-        // `vapostproc video-direction=90r` here instead.
-        let (turn, out_w, out_h) = if cfg.vertical {
-            ("! videoflip method=clockwise ", h, w)
-        } else {
-            ("", w, h)
+        // A VA mixer's frames stay in GPU memory through to the encoder, so
+        // the stages between the two take them there: the turn is done by
+        // the GPU, and only the preview's one frame a second is downloaded.
+        let va = cfg.mixer.starts_with("va");
+        let mem = if va { "(memory:VAMemory)" } else { "" };
+        let download = if va { "vapostproc ! " } else { "" };
+        let (turn, out_w, out_h) = match (cfg.vertical, va) {
+            (false, _) => (String::new(), w, h),
+            (true, false) => ("! videoflip method=clockwise ".to_owned(), h, w),
+            (true, true) => (
+                format!(
+                    "! vapostproc video-direction=90r ! video/x-raw{mem},width={h},height={w} "
+                ),
+                h,
+                w,
+            ),
         };
         let preview_h = PREVIEW_WIDTH * out_h / out_w;
         // async=false on every permanent sink: none of them may gate the
         // pipeline reaching PLAYING on data that a broken source never sends.
+        // The base layer is there to keep the mixer in time, not to be seen:
+        // the mixer's own background fills the canvas, so it is a few pixels
+        // rather than a full frame generated and copied on every tick.
         let desc = format!(
             "videotestsrc is-live=true pattern=black \
-               ! video/x-raw,width={w},height={h},framerate={fps}/1 \
-               ! {mixer} name=vmix ! video/x-raw,width={w},height={h},framerate={fps}/1 {turn}! tee name=vtee \
+               ! video/x-raw,width=16,height=16,framerate={fps}/1 \
+               ! {mixer} name=vmix ! video/x-raw{mem},width={w},height={h},framerate={fps}/1 {turn}! tee name=vtee \
              vtee. ! queue ! fakesink sync=true async=false \
-             vtee. ! queue leaky=downstream max-size-buffers=2 ! videorate ! video/x-raw,framerate=1/1 \
-               ! videoscale ! videoconvert ! video/x-raw,width={PREVIEW_WIDTH},height={preview_h} \
+             vtee. ! queue leaky=downstream max-size-buffers=2 ! videorate drop-only=true max-rate=1 \
+               ! {download}videoscale ! videoconvert ! video/x-raw,width={PREVIEW_WIDTH},height={preview_h} \
                ! jpegenc quality=70 ! fakesink name=preview sync=false async=false enable-last-sample=true \
              audiotestsrc is-live=true wave=silence ! audio/x-raw,rate=48000,channels=2 \
                ! audiomixer name=amix ! audio/x-raw,rate=48000,channels=2 ! tee name=atee \

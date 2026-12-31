@@ -122,7 +122,7 @@ Configuration is environment variables:
 | `STREAM_AUTOSTART` | `true` | start the stream at boot when a server and key are set |
 | `WEBSOCKET_PASSWORD` | unset | unset turns authentication off |
 | `WEBSOCKET_PORT` `HTTP_PORT` | `4455` `8080` | the control socket; `/health/ready` and `/version` |
-| `COMPOSITOR_MIXER` `COMPOSITOR_DECODE` `COMPOSITOR_ENCODE` | software elements | launch fragments for the three stages a GPU deployment replaces |
+| `COMPOSITOR_MIXER` `COMPOSITOR_DECODE` `COMPOSITOR_ENCODE` | software elements | launch fragments for the three stages a GPU deployment replaces; a mixer whose name starts `va` (`vacompositor`) keeps frames in GPU memory through to the encoder, so pair it with `vah264dec` and a VA encoder |
 | `SENTRY_DSN` `DEPLOYMENT_ENVIRONMENT` `STREAM_PLATFORM` | unset `development` `unknown` | errors and panics go to Sentry when the environment is `prod-1`, tagged with the platform |
 
 `docker build --target compositor .` builds its image; the default target is

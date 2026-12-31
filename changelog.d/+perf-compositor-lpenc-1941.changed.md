@@ -1,0 +1,1 @@
+The compositor can keep a frame in GPU memory from decode to encode: with a VA mixer (`COMPOSITOR_MIXER=vacompositor`) the turn and the preview follow it there, and the prod compositor decodes, mixes and encodes on the iGPU (`vah264dec`, `vacompositor`, `vah264lpenc`). Its image moves to Debian forky for GStreamer 1.28, the first whose VA mixer blends the HUD's alpha.
