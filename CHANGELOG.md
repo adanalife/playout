@@ -2,6 +2,17 @@
 
 <!-- towncrier release notes start -->
 
+## [v1.9.0] — 2026-12-31
+
+### Added
+
+- The compositor runs the background-audio bed through the same 2:1 compressor and -3 dB limiter the OBS scene uses, so it plays at the same loudness. ([#324](https://github.com/adanalife/playout/pull/324))
+- The compositor pushes its own metrics: frames mixed, buffers and failures per input, and stream output failures ([#326](https://github.com/adanalife/playout/pull/326))
+
+### Fixed
+
+- The compositor reports a stalled mixer or bus loop to Sentry before it restarts ([#326](https://github.com/adanalife/playout/pull/326))
+
 ## [v1.8.0] — 2026-12-31
 
 ### Added
