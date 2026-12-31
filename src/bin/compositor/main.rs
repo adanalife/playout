@@ -4,7 +4,10 @@
 //! clients that drive OBS drive this.
 
 mod dynamics;
+#[path = "../../otlp.rs"]
+mod otlp;
 mod pipeline;
+mod telemetry;
 // playout's module, shared for its frame watchdog; the RTSP publish probe
 // beside it has no use here.
 #[allow(dead_code)]
@@ -84,6 +87,17 @@ fn config() -> Result<Config> {
     })
 }
 
+/// Leave with a failure, once the error just logged has reached Sentry:
+/// `exit` runs no destructors, so it is sent here or not at all. The pipeline
+/// is left as it is: stopping it joins streaming threads, and one of those
+/// stalling may be the failure being reported.
+fn die() {
+    if let Some(client) = sentry::Hub::current().client() {
+        client.flush(Some(std::time::Duration::from_secs(2)));
+    }
+    std::process::exit(1);
+}
+
 async fn listen(port: u16, app: axum::Router) -> Result<()> {
     let listener = tokio::net::TcpListener::bind(("0.0.0.0", port))
         .await
@@ -113,11 +127,11 @@ fn main() -> Result<()> {
     });
     let platform = env_or("STREAM_PLATFORM", "unknown");
     sentry::configure_scope(|scope| scope.set_tag("platform", &platform));
-    run()
+    run(&platform)
 }
 
 #[tokio::main]
-async fn run() -> Result<()> {
+async fn run(platform: &str) -> Result<()> {
     use sentry_tracing::{BreadcrumbLayer, ErrorLayer};
     use tracing::Level;
     use tracing_subscriber::Layer;
@@ -138,6 +152,14 @@ async fn run() -> Result<()> {
         .with(ErrorLayer::new().with_filter(LevelFilter::ERROR))
         .init();
     gst::init().context("initializing GStreamer")?;
+
+    // Ahead of the pipeline: a counter first used before this is set up would
+    // stay unexported.
+    let _meters = otlp::init(
+        "compositor",
+        platform,
+        &env_or("DEPLOYMENT_ENVIRONMENT", "development"),
+    );
 
     let cfg = config()?;
     let websocket_port: u16 = env_num("WEBSOCKET_PORT", 4455)?;
@@ -170,10 +192,7 @@ async fn run() -> Result<()> {
     // control socket answering, so liveness stays 200 over a frozen picture.
     // Exit outright: a teardown would join the streaming thread that stalled.
     let mixed = comp.clone();
-    tokio::spawn(watchdog::run_frames(
-        move || mixed.frames(),
-        || std::process::exit(1),
-    ));
+    tokio::spawn(watchdog::run_frames(move || mixed.frames(), die));
     // Every repair — a source retry, the bed's loop, the stream reconnect —
     // is made by the bus loop, and one that hangs stopping an element makes
     // no more of them while the mixer's frames keep flowing.
@@ -181,7 +200,7 @@ async fn run() -> Result<()> {
     tokio::spawn(watchdog::run_counter(
         "bus loop",
         move || looped.passes(),
-        || std::process::exit(1),
+        die,
     ));
     let app = ws::router(comp.clone(), &env_or("WEBSOCKET_PASSWORD", ""));
     let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
@@ -196,14 +215,8 @@ async fn run() -> Result<()> {
     if let Err(e) = &outcome {
         error!(err = format!("{e:#}"), "compositor exiting");
         // The bus loop is still parked on a blocking thread; leave now
-        // rather than wait for the runtime to join it. `exit` runs no
-        // destructors, so the error above is sent here or not at all. The
-        // pipeline is left as it is: stopping it joins streaming threads, and
-        // one of those stalling may be the failure being reported.
-        if let Some(client) = sentry::Hub::current().client() {
-            client.flush(Some(std::time::Duration::from_secs(2)));
-        }
-        std::process::exit(1);
+        // rather than wait for the runtime to join it.
+        die();
     }
     comp.shutdown();
     info!("compositor stopped");

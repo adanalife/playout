@@ -18,7 +18,14 @@ import json
 
 from config import PORTS, SERVICES, EnvConfig
 from constructs import Construct
-from playout_app import CONFIG_HASH_ANNOTATION, PART_OF, SENTRY_SECRET, _obj, emit_image_gate
+from playout_app import (
+    CONFIG_HASH_ANNOTATION,
+    OTLP_ENDPOINT,
+    PART_OF,
+    SENTRY_SECRET,
+    _obj,
+    emit_image_gate,
+)
 
 IMAGE = "ghcr.io/adanalife/compositor"
 WEBSOCKET_PORT = PORTS["obs_websocket"]  # the binary's WEBSOCKET_PORT default
@@ -101,9 +108,10 @@ class CompositorInstance(Construct):
             ),
             "WEBSOCKET_PASSWORD": WEBSOCKET_PASSWORD,
             # Sentry's platform tag and environment (the k8s namespace, as on
-            # playout); only prod-1 reports.
+            # playout; only prod-1 reports), and the same two metric labels.
             "STREAM_PLATFORM": platform,
             "DEPLOYMENT_ENVIRONMENT": ns,
+            "OTEL_EXPORTER_OTLP_ENDPOINT": OTLP_ENDPOINT,
             **(
                 {"STREAM_SERVER": STREAM_SERVERS[platform]}
                 if platform in STREAM_SERVERS

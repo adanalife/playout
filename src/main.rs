@@ -14,6 +14,7 @@ use tracing::{error, info, warn};
 mod frame;
 mod http;
 mod nats;
+mod otlp;
 mod player;
 mod publish;
 mod telemetry;
@@ -225,7 +226,7 @@ async fn run(platform: String, deployment_env: String) -> Result<()> {
     let nats_url = env_or("NATS_URL", "nats://localhost:4222");
     // The deploy env labels playout's series, so they share the dashboards'
     // env filter with the Go fleet's.
-    let meter_provider = telemetry::init(&platform, &deployment_env);
+    let meter_provider = otlp::init("playout", &platform, &deployment_env);
 
     let files = scan_video_dir(&video_dir)?;
     let parked_dirs: Vec<PathBuf> = env_or("PARKED_DIRS", "")
