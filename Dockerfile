@@ -65,16 +65,29 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 ADD https://github.com/adanalife/obs.git#v2.24.0 /obs
 RUN bash /obs/carhum/render-variants.sh /out
 
-# The compositor image (`--target compositor`): the shared GStreamer base plus
-# the WebKit source that renders the HUD page. A stage of its own so WebKit
-# and Mesa stay out of the playout image.
-FROM base AS compositor
+# The compositor image (`--target compositor`): the playout image's GStreamer
+# set plus the WebKit source that renders the HUD page. A stage of its own so
+# WebKit and Mesa stay out of the playout image, and on Debian forky for its
+# GStreamer 1.28: the VA mixer blends a layer's per-pixel alpha from 1.28 on,
+# and before that draws the HUD opaque over the dashcam.
+FROM ghcr.io/adanalife/mirror/debian:forky-slim AS compositor
 
 # wpevideosrc lives in -wpe; it renders through EGL/GLES, which Mesa provides
 # in software when there is no GPU. The font is the fallback for any HUD text
 # the page does not bring a web font for.
 # hadolint ignore=DL3008
-RUN apt-get update && apt-get install -y --no-install-recommends \
+RUN sed -i 's/Components: main/Components: main non-free non-free-firmware/' \
+    /etc/apt/sources.list.d/debian.sources \
+    && apt-get update && apt-get install -y --no-install-recommends \
+    ca-certificates \
+    gstreamer1.0-plugins-base \
+    gstreamer1.0-plugins-good \
+    gstreamer1.0-plugins-bad \
+    gstreamer1.0-plugins-ugly \
+    gstreamer1.0-libav \
+    gstreamer1.0-tools \
+    intel-media-va-driver-non-free \
+    libva2 \
     gstreamer1.0-wpe \
     libegl1 \
     libegl-mesa0 \
