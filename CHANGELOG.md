@@ -2,6 +2,20 @@
 
 <!-- towncrier release notes start -->
 
+## [v1.8.0] — 2026-12-31
+
+### Added
+
+- A parked `compositor-youtube` in prod: the program mix that can take the YouTube stream over from OBS once scaled up. ([#321](https://github.com/adanalife/playout/pull/321))
+
+### Changed
+
+- The compositor can keep a frame in GPU memory from decode to encode: with a VA mixer (`COMPOSITOR_MIXER=vacompositor`) the turn and the preview follow it there, and the prod compositor decodes, mixes and encodes on the iGPU (`vah264dec`, `vacompositor`, `vah264lpenc`). Its image moves to Debian forky for GStreamer 1.28, the first whose VA mixer blends the HUD's alpha. ([#323](https://github.com/adanalife/playout/pull/323))
+
+### Misc
+
+- A test drives the HTTP routes through the router against a player that is not playing: `/playout/current`, the health probes, and the 404s for an unknown clip. ([#320](https://github.com/adanalife/playout/pull/320))
+
 ## [v1.7.2] — 2026-12-30
 
 ### Fixed
