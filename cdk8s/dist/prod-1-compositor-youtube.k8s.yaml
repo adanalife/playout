@@ -1,0 +1,179 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  labels:
+    app: compositor-youtube
+    app.kubernetes.io/instance: compositor-youtube
+    app.kubernetes.io/name: compositor
+    app.kubernetes.io/part-of: tripbot
+  name: compositor-youtube-config
+  namespace: prod-1
+data:
+  WIDTH: "1920"
+  HEIGHT: "1080"
+  FPS: "60"
+  VIDEO_KBPS: "6800"
+  COMPOSITOR_ENCODE: videoconvert ! vah264enc bitrate=6800 rate-control=cbr key-int-max=120 b-frames=0
+  DASHCAM_RTSP_URL: rtsp://mediamtx-youtube:8554/dashcam
+  HUD_URL: http://onscreens-youtube:8080/onscreens/render/hud
+  WEBSOCKET_PASSWORD: adanalife
+  STREAM_PLATFORM: youtube
+  DEPLOYMENT_ENVIRONMENT: prod-1
+  STREAM_SERVER: rtmps://a.rtmps.youtube.com:443/live2
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  labels:
+    app: compositor-youtube
+    app.kubernetes.io/instance: compositor-youtube
+    app.kubernetes.io/name: compositor
+    app.kubernetes.io/part-of: tripbot
+  name: compositor-youtube
+  namespace: prod-1
+spec:
+  replicas: 0
+  selector:
+    matchLabels:
+      app: compositor-youtube
+  strategy:
+    type: Recreate
+  template:
+    metadata:
+      labels:
+        app: compositor-youtube
+        app.kubernetes.io/name: compositor
+        app.kubernetes.io/instance: compositor-youtube
+        app.kubernetes.io/part-of: tripbot
+      annotations:
+        adanalife.dev/config-hash: 5f1db297e6
+    spec:
+      securityContext:
+        seccompProfile:
+          type: RuntimeDefault
+      nodeSelector:
+        kubernetes.io/arch: amd64
+      priorityClassName: prod-stream
+      containers:
+        - name: compositor
+          image: ghcr.io/adanalife/compositor:1.7.2 # x-release-please-version
+          imagePullPolicy: IfNotPresent
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+                - ALL
+          envFrom:
+            - configMapRef:
+                name: compositor-youtube-config
+            - secretRef:
+                name: obs-youtube-stream-key
+                optional: true
+            - secretRef:
+                name: sentry-playout
+                optional: true
+          volumeMounts:
+            - name: music
+              mountPath: /opt/tripbot/assets/music
+              readOnly: true
+          resources:
+            requests:
+              cpu: 200m
+              memory: 512Mi
+              gpu.intel.com/i915: "1"
+            limits:
+              memory: 4Gi
+              gpu.intel.com/i915: "1"
+          ports:
+            - name: websocket
+              containerPort: 4455
+            - name: http
+              containerPort: 8080
+          livenessProbe:
+            httpGet:
+              path: /health/ready
+              port: http
+            initialDelaySeconds: 15
+            periodSeconds: 30
+          readinessProbe:
+            httpGet:
+              path: /health/ready
+              port: http
+            periodSeconds: 10
+      volumes:
+        - name: music
+          persistentVolumeClaim:
+            claimName: obs-music-local
+            readOnly: true
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  annotations:
+    argocd.argoproj.io/hook: PreSync
+    argocd.argoproj.io/hook-delete-policy: BeforeHookCreation
+  labels:
+    app: compositor-youtube
+    app.kubernetes.io/instance: compositor-youtube
+    app.kubernetes.io/name: compositor
+    app.kubernetes.io/part-of: tripbot
+  name: compositor-youtube-image-gate
+  namespace: prod-1
+spec:
+  backoffLimit: 2
+  activeDeadlineSeconds: 120
+  ttlSecondsAfterFinished: 86400
+  template:
+    metadata:
+      labels:
+        app: compositor-youtube
+        app.kubernetes.io/name: compositor
+        app.kubernetes.io/instance: compositor-youtube
+        app.kubernetes.io/part-of: tripbot
+    spec:
+      restartPolicy: Never
+      nodeSelector:
+        kubernetes.io/arch: amd64
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: image-gate
+          image: gcr.io/go-containerregistry/crane:v0.21.7
+          args:
+            - manifest
+            - ghcr.io/adanalife/compositor:1.7.2 # x-release-please-version
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+                - ALL
+          resources:
+            requests:
+              cpu: 10m
+              memory: 32Mi
+            limits:
+              memory: 64Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  labels:
+    app: compositor-youtube
+    app.kubernetes.io/instance: compositor-youtube
+    app.kubernetes.io/name: compositor
+    app.kubernetes.io/part-of: tripbot
+  name: compositor-youtube
+  namespace: prod-1
+spec:
+  selector:
+    app: compositor-youtube
+  ports:
+    - name: websocket
+      port: 4455
+      targetPort: websocket
+    - name: http
+      port: 8080
+      targetPort: http
