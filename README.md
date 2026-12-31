@@ -82,8 +82,8 @@ one program, encodes it once, and pushes it to a platform's RTMP ingest.
 black base ─┐
 dashcam  (rtspsrc → decode) ─┼→ video mixer → tee ─┬─ clock-paced fakesink
 HUD page (wpevideosrc)      ─┘                     ├─ 1 fps JPEG preview
-silence ─┐                                         └─ output ┐
-bed (uridecodebin3 → fader → level) ─┴→ audiomixer → tee ────┴→ H.264 + AAC → flvmux → rtmp2sink
+silence ─┐                                              └─ output ┐
+bed (decode → dynamics → fader → level) ─┴→ audiomixer → tee ─────┴→ H.264 + AAC → flvmux → rtmp2sink
 ```
 
 The mixers are fed by permanent test sources and drained by permanent
@@ -117,7 +117,7 @@ Configuration is environment variables:
 | `DASHCAM_RTSP_URL` | unset | the playout relay; unset leaves the base black |
 | `HUD_URL` | unset | the HUD page; needs the `wpevideosrc` element (Linux only) |
 | `BED_FILE` / `BED_URL` | unset (the image sets `BED_FILE` to the idle car hum) | the bed at boot: a looping local file, or a network stream |
-| `BED_VOLUME` | `0.2` | the bed's fader |
+| `BED_VOLUME` | `0.2` | the bed's fader; a 2:1 compressor at -18 dB and a -3 dB limiter run ahead of it, as in the obs scene |
 | `STREAM_SERVER` `STREAM_KEY` | unset | the ingest, e.g. `rtmp://host/app` plus a key |
 | `STREAM_AUTOSTART` | `true` | start the stream at boot when a server and key are set |
 | `WEBSOCKET_PASSWORD` | unset | unset turns authentication off |
