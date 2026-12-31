@@ -178,6 +178,11 @@ class CompositorInstance(Construct):
                         # The image is amd64 only, and the music claim is
                         # node-local to the minipc.
                         "nodeSelector": {"kubernetes.io/arch": "amd64"},
+                        **(
+                            {"priorityClassName": env.priority_class}
+                            if env.priority_class
+                            else {}
+                        ),
                         "containers": [container],
                         "volumes": [
                             {
